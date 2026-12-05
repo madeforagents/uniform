@@ -160,13 +160,17 @@ final class NativePlayer: Player, @unchecked Sendable {
         if frame > writeEnd {
             let gap = frame - writeEnd
             if gap >= capacityFrames {
-                // Far ahead of what the ring holds: drop rather than clearing
-                // an unbounded amount of silence.
-                droppedFrames += count
-                return 0
+                // A client can join a session long after its first frame:
+                // the frames it holds are then more than a ring ahead of
+                // startFrame. Rebase the window at them instead of
+                // dropping every push; the render callback outputs
+                // silence for the frames before the window.
+                nextRead = max(nextRead, frame)
+                writeEnd = frame
+            } else {
+                clearFrames(from: writeEnd, count: gap, storage: storage)
+                writeEnd = frame
             }
-            clearFrames(from: writeEnd, count: gap, storage: storage)
-            writeEnd = frame
         }
 
         pcm.withUnsafeBytes { raw in
