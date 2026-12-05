@@ -29,11 +29,19 @@ type Config struct {
 	Chunk time.Duration
 	// Prebuffer is how far ahead the first session starts. 2 s by default.
 	Prebuffer time.Duration
-	// Source produces the audio. A 440 Hz tone by default.
+	// Source produces the audio. Silence by default; the app installs system
+	// audio capture when a session starts.
 	Source Source
 	// Clock is the host clock used for pings and the session timeline. The
 	// native engine's clock on Apple platforms; wall time by default.
 	Clock clock.Clock
+	// Monitor, when set, receives every chunk the session sends to its
+	// clients, on the stream goroutine. It must return quickly.
+	Monitor func(firstFrame, hostNS int64, samples []int16)
+	// OnClient, when set, is called after a client has said hello and
+	// received its welcome. The host uses it to start a session as soon as
+	// a client connects.
+	OnClient func()
 }
 
 // Server is a running TCP host.
@@ -103,7 +111,7 @@ func New(cfg Config) *Server {
 		cfg.Prebuffer = 100 * time.Millisecond
 	}
 	if cfg.Source == nil {
-		cfg.Source = NewToneSource(cfg.SampleRate, cfg.Channels, 440)
+		cfg.Source = NewSilenceSource()
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = clock.Wall()
@@ -327,6 +335,19 @@ func (s *Server) serveConn(conn net.Conn) {
 		SampleRate: s.cfg.SampleRate,
 		Channels:   s.cfg.Channels,
 	}
+	if s.started {
+		// A client that joins a running session missed the Start broadcast:
+		// give it the same timeline before any audio reaches its queue.
+		start := proto.Start{
+			EpochNS:    s.startAt,
+			StartFrame: 0,
+			SampleRate: s.cfg.SampleRate,
+			Channels:   s.cfg.Channels,
+		}
+		if msg, err := proto.EncodeJSON(proto.TypeStart, start); err == nil {
+			p.send(msg)
+		}
+	}
 	s.mu.Unlock()
 
 	if err := proto.WriteJSON(conn, proto.TypeWelcome, welcome); err != nil {
@@ -336,6 +357,9 @@ func (s *Server) serveConn(conn net.Conn) {
 	}
 
 	go p.writer()
+	if s.cfg.OnClient != nil {
+		go s.cfg.OnClient()
+	}
 	p.readLoop()
 	s.removePeer(p)
 	p.close()
@@ -344,6 +368,11 @@ func (s *Server) serveConn(conn net.Conn) {
 func (s *Server) removePeer(p *peer) {
 	s.mu.Lock()
 	delete(s.peers, p)
+	if s.started && len(s.peers) == 0 {
+		// Do not leave a session running with no listener: the next client
+		// would connect into a stream it never saw the start of.
+		s.stopSessionLocked("no clients")
+	}
 	s.mu.Unlock()
 }
 
@@ -378,6 +407,9 @@ func (s *Server) stream(stopCh chan struct{}, source Source) {
 			first := s.nextFrame
 			s.nextFrame += int64(frames)
 			hostNS := s.startAt + first*int64(time.Second)/int64(rate)
+			if s.cfg.Monitor != nil {
+				s.cfg.Monitor(first, hostNS, samples)
+			}
 			msg, err := proto.EncodeAudio(proto.Audio{
 				FirstFrame: first,
 				HostNS:     hostNS,

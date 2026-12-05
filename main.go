@@ -2,13 +2,12 @@
 // This build is a development harness: a real TCP transport, an NTP-style
 // clock exchange and a frame-indexed jitter buffer. On macOS a Swift native
 // module captures system audio and renders the stream with
-// AVAudioSourceNode on the host clock; elsewhere a tone source and MyGo's
-// audio monitor keep the protocol and UI testable.
+// AVAudioSourceNode on the host clock; elsewhere MyGo's audio monitor keeps
+// the client protocol and UI usable.
 package main
 
 import (
 	"log"
-	"os"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -26,8 +25,8 @@ func main() {
 			Content: ui.View(a.view),
 		})
 		go a.tick()
-		if os.Getenv("UNIFORM_SELFTEST") != "" {
-			go a.selfTest()
+		if a.mode == modeConnect {
+			a.startDiscovery()
 		}
 	})
 	if err := mygo.App.Run(); err != nil {

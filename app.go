@@ -8,12 +8,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"uniform/internal/client"
 	"uniform/internal/clock"
+	"uniform/internal/discovery"
 	"uniform/internal/engine"
 	"uniform/internal/host"
 	"uniform/internal/monitor"
@@ -40,17 +42,31 @@ type audioOutput interface {
 type App struct {
 	win *mygo.Window
 
-	mu         sync.Mutex
-	srv        *host.Server
-	cli        *client.Client
-	clk        clock.Clock
-	out        audioOutput
-	nativeOut  *nativeplayer.Player
-	outKind    string
-	captureSrc *host.CaptureSource
+	mu             sync.Mutex
+	sessionStartMu sync.Mutex
+	srv            *host.Server
+	cli            *client.Client
+	clk            clock.Clock
+	out            audioOutput
+	nativeOut      *nativeplayer.Player
+	outKind        string
+	captureSrc     *host.CaptureSource
+
+	hostOutMu sync.Mutex
+	hostOut   engine.Player
 
 	mode         int
 	localeChoice string
+	detailsOpen  bool
+	showAddress  bool
+
+	browser       discovery.Browser
+	advertiser    discovery.Advertiser
+	advertiseName string
+	discoveryErr  string
+	advertiseErr  string
+	// discoveryOff keeps unit tests from opening Bonjour sockets.
+	discoveryOff bool
 
 	hostAddr         string
 	clientAddr       string
@@ -58,7 +74,6 @@ type App struct {
 	clientErr        string
 	connecting       bool
 	monitorOn        bool
-	captureOn        bool
 	captureAvailable bool
 	volume           float64
 }
@@ -91,154 +106,224 @@ func newApp() *App {
 }
 
 func (a *App) view(c *ui.Context) {
-	t := c.Theme()
 	s := a.snapshot()
 	l := locales.In(c.Locale())
 
-	ui.Scroll(c).Fill().Padding(20).Gap(14).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+	ui.Scroll(c).Fill().Padding(20).Gap(16).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "Uniform").FontSize(26).Bold()
-			ui.Text(c, l.AppSubtitle()).FontSize(13).TextColor(t.TextMuted)
 			ui.Spacer(c)
-			a.languageMenu(c, l, c.Locale())
+			a.settingsMenu(c, s, l)
 		})
-		ui.Text(c, l.AppIntro()).FontSize(12).TextColor(t.TextMuted)
 
 		mode := s.mode
 		if ui.Segmented(c.Key("mode"), &mode, l.Listen(), l.Connect()).FillEqually().Changed() {
 			a.setMode(mode)
 		}
 		if s.mode == modeListen {
-			a.hostCard(c, s, l)
+			a.hostPanel(c, s, l)
 		} else {
-			a.clientCard(c, s, l)
+			a.clientPanel(c, s, l)
 		}
-
-		ui.Text(c, l.Footer()).FontSize(12).TextColor(t.TextMuted)
 	})
 }
 
-func (a *App) languageMenu(c *ui.Context, l locales.Messages, locale string) {
-	label := "English"
-	if strings.HasPrefix(locale, "zh") {
-		label = "简体中文"
-	}
-	ui.MenuButton(c, label, func(m *ui.Menu) {
-		a.mu.Lock()
-		chosen := a.localeChoice
-		a.mu.Unlock()
-		if m.Item(l.FollowSystem()).Radio(chosen == "").Chosen() {
-			a.setLocale("")
+func (a *App) settingsMenu(c *ui.Context, s viewState, l locales.Messages) {
+	ui.MenuButton(c, l.Settings(), func(m *ui.Menu) {
+		m.Submenu(l.Language(), func(sub *ui.Menu) {
+			a.mu.Lock()
+			chosen := a.localeChoice
+			a.mu.Unlock()
+			if sub.Item(l.FollowSystem()).Radio(chosen == "").Chosen() {
+				a.setLocale("")
+			}
+			if sub.Item("English").Radio(chosen == "en").Chosen() {
+				a.setLocale("en")
+			}
+			if sub.Item("简体中文").Radio(strings.HasPrefix(chosen, "zh")).Chosen() {
+				a.setLocale("zh-Hans")
+			}
+		})
+
+		m.Separator()
+		on := s.monitorOn
+		if m.Item(l.PlayOnThisDevice()).Checked(on).Chosen() {
+			a.setMonitorOn(!on)
 		}
-		if m.Item("English").Radio(chosen == "en").Chosen() {
-			a.setLocale("en")
-		}
-		if m.Item("简体中文").Radio(strings.HasPrefix(chosen, "zh")).Chosen() {
-			a.setLocale("zh-Hans")
-		}
-	}).Label(l.Language())
+	})
 }
 
-func (a *App) hostCard(c *ui.Context, s viewState, l locales.Messages) {
+func (a *App) hostPanel(c *ui.Context, s viewState, l locales.Messages) {
 	t := c.Theme()
-	card(c, l.HostTitle(), func() {
+	card(c, func() {
+		ui.Text(c, capitalize(hostState(s, l))).FontSize(20).Bold()
+		ui.Text(c, hostSubline(s, l)).FontSize(12).TextColor(t.TextMuted)
+		if !s.captureAvailable {
+			ui.Text(c, l.CaptureUnavailable()).FontSize(11).TextColor(t.Warning)
+		}
+
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("host-addr"), &a.hostAddr).Placeholder(l.HostAddrPlaceholder()).Grow(1)
-			if s.hostRunning {
+			switch {
+			case !s.hostRunning:
+				start := ui.PrimaryButton(c.Key("host-start"), l.StartHost()).Disabled(!s.captureAvailable)
+				if start.Clicked() {
+					a.startHost()
+				}
+			case s.host.Started:
+				if ui.PrimaryButton(c.Key("session-stop"), l.StopSession()).Clicked() {
+					a.stopSession()
+				}
 				if ui.Button(c.Key("host-stop"), l.StopHost()).Clicked() {
 					a.stopHost()
 				}
-			} else if ui.PrimaryButton(c.Key("host-start"), l.StartHost()).Clicked() {
-				a.startHost()
+			case len(s.host.Clients) > 0:
+				if ui.PrimaryButton(c.Key("session-start"), l.StartSession()).Clicked() {
+					a.startSession()
+				}
+				if ui.Button(c.Key("host-stop"), l.StopHost()).Clicked() {
+					a.stopHost()
+				}
+			default:
+				if ui.Button(c.Key("host-stop"), l.StopHost()).Clicked() {
+					a.stopHost()
+				}
 			}
 		})
 
-		if runtime.GOOS == "darwin" {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				on := s.captureOn
-				if ui.Switch(c.Key("capture-system"), &on).Changed() && !s.host.Started {
-					a.setCaptureOn(on)
-				}
-				ui.Text(c, l.CaptureSystemAudio()).FontSize(12)
-				if !s.captureAvailable {
-					ui.Text(c, "· "+l.NativeModuleMissing()).FontSize(11).TextColor(t.TextMuted)
-				}
-			})
-			if s.captureOn && s.captureAvailable {
-				ui.Text(c, l.SystemAudioMuted()).FontSize(11).TextColor(t.TextMuted)
-			}
-		}
-		stat(c, l.State(), hostState(s, l))
-		stat(c, l.Address(), s.host.Addr)
-		stat(c, l.Source(), sourceState(s, l))
-		stat(c, l.Clients(), fmt.Sprintf("%d", len(s.host.Clients)))
-		for _, p := range s.host.Clients {
-			ui.Text(c, l.PeerLine(p.Name, p.Remote, fmt.Sprintf("%d", p.Pings))).FontSize(12)
-		}
-		if len(s.host.Clients) == 0 {
-			ui.Text(c, l.ConnectFirst()).FontSize(12).TextColor(t.TextMuted)
-		}
-
-		ui.Divider(c)
-		ui.Row(c).Gap(8).Children(func() {
-			start := ui.PrimaryButton(c.Key("session-start"), l.StartSession()).
-				Disabled(!s.hostRunning || len(s.host.Clients) == 0 || s.host.Started)
-			if start.Clicked() {
-				a.startSession()
-			}
-			stop := ui.Button(c.Key("session-stop"), l.StopSession()).Disabled(!s.host.Started)
-			if stop.Clicked() {
-				a.stopSession()
-			}
-		})
-
-		if s.host.Started {
-			until := time.Duration(s.host.StartAtNS - s.host.NowNS)
-			if until < 0 {
-				until = 0
-			}
-			stat(c, l.Timeline(), l.TimelineFrame(
-				fmt.Sprintf("%d", s.host.NextFrame),
-				until.Round(time.Millisecond).String(),
-			))
+		if s.captureActive {
+			ui.Text(c, l.SystemAudioMuted()).FontSize(11).TextColor(t.Warning)
 		}
 		if s.host.LastError != "" {
 			ui.Text(c, s.host.LastError).FontSize(12).TextColor(t.Danger)
 		}
+		if s.advertiseErr != "" {
+			ui.Text(c, s.advertiseErr).FontSize(12).TextColor(t.Danger)
+		}
 		if s.hostErr != "" {
 			ui.Text(c, s.hostErr).FontSize(12).TextColor(t.Danger)
+		}
+
+		ui.Collapsible(c, l.Details(), &a.detailsOpen, func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, l.BindAddress()).FontSize(12).TextColor(t.TextMuted).Width(86)
+				addr := ui.TextInput(c.Key("host-addr"), &a.hostAddr).
+					Placeholder(l.HostAddrPlaceholder()).Grow(1)
+				if s.hostRunning {
+					addr.Disabled(true)
+				}
+			})
+			stat(c, l.Address(), hostDisplayAddr(s, a.hostAddr))
+			stat(c, l.Discovery(), advertiseState(s, l))
+			stat(c, l.Source(), sourceState(s, l))
+			stat(c, l.Clients(), fmt.Sprintf("%d", len(s.host.Clients)))
+			for _, p := range s.host.Clients {
+				ui.Text(c, l.PeerLine(p.Name, p.Remote, fmt.Sprintf("%d", p.Pings))).FontSize(12)
+			}
+			if s.host.Started {
+				until := time.Duration(s.host.StartAtNS - s.host.NowNS)
+				if until < 0 {
+					until = 0
+				}
+				stat(c, l.Timeline(), l.TimelineFrame(
+					fmt.Sprintf("%d", s.host.NextFrame),
+					until.Round(time.Millisecond).String(),
+				))
+			}
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, l.MonitorVolume()).FontSize(12).TextColor(t.TextMuted).Width(86)
+				vol := s.volume
+				if ui.Slider(c.Key("host-volume"), &vol, 0, 1).Label(l.MonitorVolume()).Grow(1).Changed() {
+					a.setVolume(vol)
+				}
+			})
+		})
+	})
+}
+
+func (a *App) clientPanel(c *ui.Context, s viewState, l locales.Messages) {
+	t := c.Theme()
+	card(c, func() {
+		ui.Text(c, clientHeadline(s, l)).FontSize(20).Bold()
+		ui.Text(c, clientSubline(s, a.clientAddr, l)).FontSize(12).TextColor(t.TextMuted)
+
+		switch {
+		case s.connecting:
+			// The headline and address carry the state; there is no cancel.
+		case s.clientActive:
+			ui.Row(c).Gap(8).Children(func() {
+				if ui.Button(c.Key("client-stop"), l.Disconnect()).Clicked() {
+					a.disconnectClient()
+				}
+			})
+			a.clientDetails(c, s, l)
+		default:
+			a.hostChooser(c, s, l)
+		}
+
+		if s.client.Err != "" {
+			ui.Text(c, s.client.Err).FontSize(12).TextColor(t.Danger)
+		}
+		if s.clientErr != "" {
+			ui.Text(c, s.clientErr).FontSize(12).TextColor(t.Danger)
+		}
+		if s.clientRefused {
+			ui.Text(c, l.ConnectionRefusedHint()).FontSize(11).TextColor(t.Warning)
+		}
+		if s.playerStats.Bluetooth {
+			ui.Text(c, l.BluetoothWarning()).FontSize(11).TextColor(t.Warning)
 		}
 	})
 }
 
-func (a *App) clientCard(c *ui.Context, s viewState, l locales.Messages) {
+func (a *App) hostChooser(c *ui.Context, s viewState, l locales.Messages) {
 	t := c.Theme()
-	card(c, l.ClientTitle(), func() {
+	if s.discoveryOn {
+		ui.Text(c, l.NearbyHosts()).FontSize(13).Bold()
+		hosts := usableHosts(s.discovered)
+		if len(hosts) == 0 {
+			ui.Text(c, l.SearchingHosts()).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, l.DiscoveryHint()).FontSize(11).TextColor(t.TextMuted)
+		}
+		for _, host := range hosts {
+			addr := host.Addr()
+			name := host.Name
+			if name == "" {
+				name = addr
+			}
+			row := ui.ButtonBase(c.Key("discovered-"+addr)).FillWidth().Gap(8).
+				Padding(10, 12).Radius(8).Border(1, t.Border).Background(t.Background)
+			row.Children(func() {
+				ui.Column(c).Grow(1).Gap(2).Children(func() {
+					ui.Text(c, name).FontSize(14)
+					ui.Text(c, addr).FontSize(11).TextColor(t.TextMuted)
+				})
+				ui.Text(c, "›").FontSize(18).TextColor(t.TextMuted)
+			})
+			if row.Clicked() {
+				a.mu.Lock()
+				a.clientAddr = addr
+				a.mu.Unlock()
+				a.connectClient()
+			}
+		}
+		if s.discoveryErr != "" {
+			ui.Text(c, s.discoveryErr).FontSize(11).TextColor(t.Danger)
+		}
+	}
+	ui.Collapsible(c, l.EnterAddress(), &a.showAddress, func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("client-addr"), &a.clientAddr).Placeholder(l.ClientAddrPlaceholder()).Grow(1)
-			switch {
-			case s.clientActive:
-				if ui.Button(c.Key("client-stop"), l.Disconnect()).Clicked() {
-					a.disconnectClient()
-				}
-			case s.connecting:
-				ui.Button(c.Key("client-connecting"), l.Connecting()).Disabled(true)
-			default:
-				if ui.PrimaryButton(c.Key("client-start"), l.ConnectHost()).Clicked() {
-					a.connectClient()
-				}
+			ui.TextInput(c.Key("client-addr"), &a.clientAddr).
+				Placeholder(l.ClientAddrPlaceholder()).Grow(1)
+			if ui.PrimaryButton(c.Key("client-start"), l.ConnectHost()).Clicked() {
+				a.connectClient()
 			}
 		})
+	})
+}
 
-		state := l.StateDisconnected()
-		if s.connecting {
-			state = l.StateConnecting()
-		} else if s.clientConnected {
-			state = l.StateConnected()
-		} else if s.clientActive {
-			state = l.StateLost()
-		}
-		stat(c, l.State(), state)
+func (a *App) clientDetails(c *ui.Context, s viewState, l locales.Messages) {
+	t := c.Theme()
+	ui.Collapsible(c, l.Details(), &a.detailsOpen, func() {
 		if s.client.Synced {
 			stat(c, l.ClockOffset(), fmt.Sprintf("%+.3f ms", s.client.OffsetMS))
 			stat(c, l.ClockRTT(), fmt.Sprintf("%.3f ms", s.client.RTTMS))
@@ -275,9 +360,6 @@ func (a *App) clientCard(c *ui.Context, s viewState, l locales.Messages) {
 				if s.playerStats.OutputLatencyMS > 0 {
 					stat(c, l.OutputLatency(), fmt.Sprintf("%.1f ms", s.playerStats.OutputLatencyMS))
 				}
-				if s.playerStats.Bluetooth {
-					ui.Text(c, l.BluetoothWarning()).FontSize(11).TextColor(t.Warning)
-				}
 			}
 		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -287,28 +369,20 @@ func (a *App) clientCard(c *ui.Context, s viewState, l locales.Messages) {
 			}
 			ui.Text(c, l.PlayOnThisDevice()).FontSize(12)
 		})
-		vol := s.volume
-		if ui.Slider(c.Key("volume"), &vol, 0, 1).Label(l.MonitorVolume()).Changed() {
-			a.setVolume(vol)
-		}
-
-		if s.client.Err != "" {
-			ui.Text(c, s.client.Err).FontSize(12).TextColor(t.Danger)
-		}
-		if s.clientErr != "" {
-			ui.Text(c, s.clientErr).FontSize(12).TextColor(t.Danger)
-		}
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, l.MonitorVolume()).FontSize(12).TextColor(t.TextMuted).Width(86)
+			vol := s.volume
+			if ui.Slider(c.Key("volume"), &vol, 0, 1).Label(l.MonitorVolume()).Grow(1).Changed() {
+				a.setVolume(vol)
+			}
+		})
 	})
 }
 
-func card(c *ui.Context, title string, body func()) {
+func card(c *ui.Context, body func()) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Padding(16).Gap(10).Radius(12).
-		Background(t.Surface).Border(1, t.Border).
-		Children(func() {
-			ui.Text(c, title).FontSize(16).Bold()
-			body()
-		})
+		Background(t.Surface).Border(1, t.Border).Children(body)
 }
 
 func stat(c *ui.Context, label, value string) {
@@ -317,6 +391,14 @@ func stat(c *ui.Context, label, value string) {
 		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).Width(86)
 		ui.Text(c, value).FontSize(12).Grow(1)
 	})
+}
+
+func capitalize(s string) string {
+	r := []rune(s)
+	if len(r) > 0 {
+		r[0] = unicode.ToUpper(r[0])
+	}
+	return string(r)
 }
 
 func hostState(s viewState, l locales.Messages) string {
@@ -328,6 +410,48 @@ func hostState(s viewState, l locales.Messages) string {
 	default:
 		return l.HostStopped()
 	}
+}
+
+func hostDisplayAddr(s viewState, configured string) string {
+	if s.host.Addr != "" {
+		return s.host.Addr
+	}
+	return configured
+}
+
+func hostSubline(s viewState, l locales.Messages) string {
+	switch {
+	case !s.hostRunning:
+		return l.ListenHint()
+	case s.host.Started:
+		return l.SessionLive()
+	case len(s.host.Clients) == 0:
+		return l.WaitingClients()
+	default:
+		return l.ReadySession()
+	}
+}
+
+func clientHeadline(s viewState, l locales.Messages) string {
+	switch {
+	case s.connecting:
+		return l.Connecting()
+	case s.clientConnected:
+		return capitalize(l.StateConnected())
+	case s.clientActive:
+		return capitalize(l.StateLost())
+	default:
+		return l.ChooseHost()
+	}
+}
+
+func clientSubline(s viewState, addr string, l locales.Messages) string {
+	if s.connecting || s.clientActive {
+		if addr != "" {
+			return addr
+		}
+	}
+	return l.ChooseHostHint()
 }
 
 func outState(s viewState, l locales.Messages) string {
@@ -342,16 +466,10 @@ func outState(s viewState, l locales.Messages) string {
 }
 
 func sourceState(s viewState, l locales.Messages) string {
-	if s.host.Started && s.captureActive {
+	if s.captureActive {
 		return l.SourceSystem()
 	}
-	if s.host.Started {
-		return l.SourceTone()
-	}
-	if s.captureOn {
-		return l.SourceSystemNext()
-	}
-	return l.SourceTone()
+	return l.SourceSystemReady()
 }
 
 // --- actions ---------------------------------------------------------------
@@ -360,6 +478,12 @@ func (a *App) startHost() {
 	a.mu.Lock()
 	if a.srv != nil {
 		a.mu.Unlock()
+		return
+	}
+	if !a.captureAvailable {
+		a.hostErr = "system audio capture is unavailable"
+		a.mu.Unlock()
+		a.invalidate()
 		return
 	}
 	addr := a.hostAddr
@@ -374,8 +498,10 @@ func (a *App) startHost() {
 		Channels:   2,
 		Chunk:      20 * time.Millisecond,
 		Prebuffer:  2 * time.Second,
-		Source:     host.NewToneSource(48000, 2, 440),
+		Source:     host.NewSilenceSource(),
 		Clock:      a.clk,
+		Monitor:    a.hostMonitorChunk,
+		OnClient:   a.startSession,
 	})
 	if err := srv.Start(); err != nil {
 		a.mu.Lock()
@@ -389,10 +515,13 @@ func (a *App) startHost() {
 	a.srv = srv
 	a.hostErr = ""
 	a.mu.Unlock()
+	a.startAdvertising(srv.Addr())
 	a.invalidate()
 }
 
 func (a *App) stopHost() {
+	a.stopAdvertising()
+	a.stopHostMonitor()
 	a.mu.Lock()
 	srv := a.srv
 	a.srv = nil
@@ -422,45 +551,56 @@ func (a *App) stopHost() {
 }
 
 func (a *App) startSession() {
+	a.sessionStartMu.Lock()
+	defer a.sessionStartMu.Unlock()
+
 	a.mu.Lock()
 	srv := a.srv
-	captureOn := a.captureOn && a.captureAvailable
+	a.mu.Unlock()
+	if srv == nil || !srv.Snapshot().Running || srv.Snapshot().Started {
+		return
+	}
+
+	a.mu.Lock()
 	stale := a.captureSrc
 	a.captureSrc = nil
 	a.mu.Unlock()
 	if stale != nil {
 		go stale.Close()
 	}
-	if srv == nil {
+
+	c, err := engine.NewCapturer()
+	if err != nil {
+		_ = srv.SetSource(host.NewSilenceSource())
+		a.mu.Lock()
+		a.hostErr = "system audio capture: " + err.Error()
+		a.mu.Unlock()
+		a.invalidate()
+		return
+	}
+	capture := host.NewCaptureSource(c)
+	if err := srv.SetSource(capture); err != nil {
+		_ = capture.Close()
+		_ = srv.SetSource(host.NewSilenceSource())
+		a.mu.Lock()
+		a.hostErr = "system audio capture: " + err.Error()
+		a.mu.Unlock()
+		a.invalidate()
 		return
 	}
 
-	var capture *host.CaptureSource
-	if captureOn {
-		c, err := engine.NewCapturer()
-		if err != nil {
-			a.mu.Lock()
-			a.hostErr = "system audio capture: " + err.Error()
-			a.mu.Unlock()
-		} else {
-			capture = host.NewCaptureSource(c)
-			if err := srv.SetSource(capture); err != nil {
-				_ = capture.Close()
-				capture = nil
-			}
-		}
-	}
-
+	monitor := a.newHostMonitor()
 	if err := srv.StartSession(); err != nil {
-		if capture != nil {
-			_ = capture.Close()
-			_ = srv.SetSource(host.NewToneSource(48000, 2, 440))
-			capture = nil
-		}
+		a.stopHostMonitor()
+		_ = capture.Close()
+		_ = srv.SetSource(host.NewSilenceSource())
 		a.mu.Lock()
 		a.hostErr = err.Error()
 		a.mu.Unlock()
 	} else {
+		if monitor != nil {
+			a.runHostMonitor(monitor, srv.Snapshot().StartAtNS)
+		}
 		a.mu.Lock()
 		a.captureSrc = capture
 		a.hostErr = ""
@@ -477,8 +617,9 @@ func (a *App) stopSession() {
 	a.mu.Unlock()
 	if srv != nil {
 		srv.StopSession()
-		_ = srv.SetSource(host.NewToneSource(48000, 2, 440))
+		_ = srv.SetSource(host.NewSilenceSource())
 	}
+	a.stopHostMonitor()
 	if capture != nil {
 		go capture.Close()
 	}
@@ -486,6 +627,7 @@ func (a *App) stopSession() {
 }
 
 func (a *App) connectClient() {
+	a.startDiscovery()
 	a.mu.Lock()
 	if a.cli != nil || a.connecting {
 		a.mu.Unlock()
@@ -594,8 +736,10 @@ func (a *App) applyMonitor() {
 func (a *App) setMonitorOn(on bool) {
 	a.mu.Lock()
 	a.monitorOn = on
+	volume := a.volume
 	a.mu.Unlock()
 	a.applyMonitor()
+	a.setHostMonitorVolume(on, volume)
 	a.invalidate()
 }
 
@@ -612,6 +756,8 @@ func (a *App) setMode(mode int) {
 	a.mode = mode
 	a.hostErr = ""
 	a.clientErr = ""
+	a.detailsOpen = false
+	a.showAddress = false
 	a.mu.Unlock()
 
 	switch old {
@@ -619,6 +765,10 @@ func (a *App) setMode(mode int) {
 		a.stopHost()
 	case modeConnect:
 		a.disconnectClient()
+		a.stopDiscovery()
+	}
+	if mode == modeConnect {
+		a.startDiscovery()
 	}
 	a.invalidate()
 }
@@ -628,19 +778,6 @@ func (a *App) setLocale(tag string) {
 	a.localeChoice = tag
 	a.mu.Unlock()
 	mygo.App.SetLocale(tag)
-	a.invalidate()
-}
-
-func (a *App) setCaptureOn(on bool) {
-	a.mu.Lock()
-	if a.srv != nil {
-		if a.srv.Snapshot().Started {
-			a.mu.Unlock()
-			return
-		}
-	}
-	a.captureOn = on
-	a.mu.Unlock()
 	a.invalidate()
 }
 
@@ -657,6 +794,7 @@ func (a *App) setVolume(v float64) {
 	native := a.nativeOut
 	on := a.monitorOn
 	a.mu.Unlock()
+	a.setHostMonitorVolume(on, v)
 	if out == nil {
 		return
 	}
@@ -678,38 +816,63 @@ type viewState struct {
 	mode             int
 	connecting       bool
 	monitorOn        bool
-	captureOn        bool
 	captureActive    bool
 	captureAvailable bool
 	volume           float64
 	hostErr          string
 	clientErr        string
+	clientRefused    bool
 	outKind          string
 	nativeOut        bool
 	playerStats      engine.PlayerStats
+	discovered       []discovery.Service
+	discoveryOn      bool
+	discoveryErr     string
+	advertising      bool
+	advertiseName    string
+	advertiseErr     string
 }
 
 func (a *App) snapshot() viewState {
 	a.mu.Lock()
 	srv := a.srv
 	cli := a.cli
+	browser := a.browser
+	advertiser := a.advertiser
 	st := viewState{
 		hostRunning:      srv != nil,
 		clientActive:     cli != nil,
 		mode:             a.mode,
 		connecting:       a.connecting,
 		monitorOn:        a.monitorOn,
-		captureOn:        a.captureOn,
 		captureActive:    a.captureSrc != nil,
 		captureAvailable: a.captureAvailable,
 		volume:           a.volume,
 		hostErr:          a.hostErr,
 		clientErr:        a.clientErr,
+		clientRefused:    strings.Contains(a.clientErr, "connection refused"),
 		outKind:          a.outKind,
 		nativeOut:        a.nativeOut != nil,
+		discoveryOn:      browser != nil,
+		discoveryErr:     a.discoveryErr,
+		advertising:      advertiser != nil,
+		advertiseName:    a.advertiseName,
+		advertiseErr:     a.advertiseErr,
 	}
 	native := a.nativeOut
 	a.mu.Unlock()
+
+	if browser != nil {
+		st.discovered = browser.Services()
+		if err := browser.Err(); err != "" {
+			st.discoveryErr = err
+		}
+	}
+	if advertiser != nil {
+		if err := advertiser.Err(); err != "" {
+			st.advertiseErr = err
+		}
+	}
 
 	if srv != nil {
 		st.host = srv.Snapshot()
@@ -740,14 +903,25 @@ func (a *App) close() {
 	cli := a.cli
 	capture := a.captureSrc
 	out := a.out
+	browser := a.browser
+	advertiser := a.advertiser
 	a.srv = nil
 	a.cli = nil
 	a.captureSrc = nil
 	a.out = nil
 	a.nativeOut = nil
 	a.outKind = ""
+	a.browser = nil
+	a.advertiser = nil
 	a.mu.Unlock()
 
+	if browser != nil {
+		_ = browser.Close()
+	}
+	if advertiser != nil {
+		_ = advertiser.Close()
+	}
+	a.stopHostMonitor()
 	if capture != nil {
 		capture.Close()
 	}

@@ -74,6 +74,26 @@ func (msgs Messages) FollowSystem() string {
 	return Catalog.Format(msgs.locale, "followSystem", nil)
 }
 
+// Settings says "Settings"
+// in the language the app shows.
+func Settings() string { return In(i18n.Locale()).Settings() }
+
+// Settings says "Settings"
+// in the language of msgs.
+func (msgs Messages) Settings() string {
+	return Catalog.Format(msgs.locale, "settings", nil)
+}
+
+// Details says "Details"
+// in the language the app shows.
+func Details() string { return In(i18n.Locale()).Details() }
+
+// Details says "Details"
+// in the language of msgs.
+func (msgs Messages) Details() string {
+	return Catalog.Format(msgs.locale, "details", nil)
+}
+
 // Mode says "Mode"
 // in the language the app shows.
 func Mode() string { return In(i18n.Locale()).Mode() }
@@ -144,6 +164,46 @@ func (msgs Messages) ClientAddrPlaceholder() string {
 	return Catalog.Format(msgs.locale, "clientAddrPlaceholder", nil)
 }
 
+// NearbyHosts says "Nearby hosts"
+// in the language the app shows.
+func NearbyHosts() string { return In(i18n.Locale()).NearbyHosts() }
+
+// NearbyHosts says "Nearby hosts"
+// in the language of msgs.
+func (msgs Messages) NearbyHosts() string {
+	return Catalog.Format(msgs.locale, "nearbyHosts", nil)
+}
+
+// SearchingHosts says "Searching the local network…"
+// in the language the app shows.
+func SearchingHosts() string { return In(i18n.Locale()).SearchingHosts() }
+
+// SearchingHosts says "Searching the local network…"
+// in the language of msgs.
+func (msgs Messages) SearchingHosts() string {
+	return Catalog.Format(msgs.locale, "searchingHosts", nil)
+}
+
+// DiscoveryHint says "Make sure the host is listening and both devices are on the same network."
+// in the language the app shows.
+func DiscoveryHint() string { return In(i18n.Locale()).DiscoveryHint() }
+
+// DiscoveryHint says "Make sure the host is listening and both devices are on the same network."
+// in the language of msgs.
+func (msgs Messages) DiscoveryHint() string {
+	return Catalog.Format(msgs.locale, "discoveryHint", nil)
+}
+
+// UseHost says "Connect"
+// in the language the app shows.
+func UseHost() string { return In(i18n.Locale()).UseHost() }
+
+// UseHost says "Connect"
+// in the language of msgs.
+func (msgs Messages) UseHost() string {
+	return Catalog.Format(msgs.locale, "useHost", nil)
+}
+
 // StartHost says "Start listening"
 // in the language the app shows.
 func StartHost() string { return In(i18n.Locale()).StartHost() }
@@ -164,31 +224,51 @@ func (msgs Messages) StopHost() string {
 	return Catalog.Format(msgs.locale, "stopHost", nil)
 }
 
-// CaptureSystemAudio says "Capture system audio"
+// ListenHint says "Start listening so nearby devices can find this Mac."
 // in the language the app shows.
-func CaptureSystemAudio() string { return In(i18n.Locale()).CaptureSystemAudio() }
+func ListenHint() string { return In(i18n.Locale()).ListenHint() }
 
-// CaptureSystemAudio says "Capture system audio"
+// ListenHint says "Start listening so nearby devices can find this Mac."
 // in the language of msgs.
-func (msgs Messages) CaptureSystemAudio() string {
-	return Catalog.Format(msgs.locale, "captureSystemAudio", nil)
+func (msgs Messages) ListenHint() string {
+	return Catalog.Format(msgs.locale, "listenHint", nil)
 }
 
-// NativeModuleMissing says "native module not built"
+// WaitingClients says "Waiting for a device to connect…"
 // in the language the app shows.
-func NativeModuleMissing() string { return In(i18n.Locale()).NativeModuleMissing() }
+func WaitingClients() string { return In(i18n.Locale()).WaitingClients() }
 
-// NativeModuleMissing says "native module not built"
+// WaitingClients says "Waiting for a device to connect…"
 // in the language of msgs.
-func (msgs Messages) NativeModuleMissing() string {
-	return Catalog.Format(msgs.locale, "nativeModuleMissing", nil)
+func (msgs Messages) WaitingClients() string {
+	return Catalog.Format(msgs.locale, "waitingClients", nil)
 }
 
-// SystemAudioMuted says "System output is muted on this Mac while a session runs."
+// ReadySession says "A device is connected. Starting the session…"
+// in the language the app shows.
+func ReadySession() string { return In(i18n.Locale()).ReadySession() }
+
+// ReadySession says "A device is connected. Starting the session…"
+// in the language of msgs.
+func (msgs Messages) ReadySession() string {
+	return Catalog.Format(msgs.locale, "readySession", nil)
+}
+
+// SessionLive says "Sending audio to connected devices."
+// in the language the app shows.
+func SessionLive() string { return In(i18n.Locale()).SessionLive() }
+
+// SessionLive says "Sending audio to connected devices."
+// in the language of msgs.
+func (msgs Messages) SessionLive() string {
+	return Catalog.Format(msgs.locale, "sessionLive", nil)
+}
+
+// SystemAudioMuted says "The Mac's original output is muted during a session; this Mac and clients play the delayed capture."
 // in the language the app shows.
 func SystemAudioMuted() string { return In(i18n.Locale()).SystemAudioMuted() }
 
-// SystemAudioMuted says "System output is muted on this Mac while a session runs."
+// SystemAudioMuted says "The Mac's original output is muted during a session; this Mac and clients play the delayed capture."
 // in the language of msgs.
 func (msgs Messages) SystemAudioMuted() string {
 	return Catalog.Format(msgs.locale, "systemAudioMuted", nil)
@@ -212,6 +292,36 @@ func Address() string { return In(i18n.Locale()).Address() }
 // in the language of msgs.
 func (msgs Messages) Address() string {
 	return Catalog.Format(msgs.locale, "address", nil)
+}
+
+// Discovery says "Discovery"
+// in the language the app shows.
+func Discovery() string { return In(i18n.Locale()).Discovery() }
+
+// Discovery says "Discovery"
+// in the language of msgs.
+func (msgs Messages) Discovery() string {
+	return Catalog.Format(msgs.locale, "discovery", nil)
+}
+
+// AdvertisingAs says "advertising as {name}"
+// in the language the app shows.
+func AdvertisingAs(name string) string { return In(i18n.Locale()).AdvertisingAs(name) }
+
+// AdvertisingAs says "advertising as {name}"
+// in the language of msgs.
+func (msgs Messages) AdvertisingAs(name string) string {
+	return Catalog.Format(msgs.locale, "advertisingAs", map[string]any{"name": name})
+}
+
+// DiscoveryOff says "off"
+// in the language the app shows.
+func DiscoveryOff() string { return In(i18n.Locale()).DiscoveryOff() }
+
+// DiscoveryOff says "off"
+// in the language of msgs.
+func (msgs Messages) DiscoveryOff() string {
+	return Catalog.Format(msgs.locale, "discoveryOff", nil)
 }
 
 // Source says "Source"
@@ -338,24 +448,24 @@ func (msgs Messages) SourceSystem() string {
 	return Catalog.Format(msgs.locale, "sourceSystem", nil)
 }
 
-// SourceTone says "440 Hz test tone"
+// SourceSystemReady says "system audio"
 // in the language the app shows.
-func SourceTone() string { return In(i18n.Locale()).SourceTone() }
+func SourceSystemReady() string { return In(i18n.Locale()).SourceSystemReady() }
 
-// SourceTone says "440 Hz test tone"
+// SourceSystemReady says "system audio"
 // in the language of msgs.
-func (msgs Messages) SourceTone() string {
-	return Catalog.Format(msgs.locale, "sourceTone", nil)
+func (msgs Messages) SourceSystemReady() string {
+	return Catalog.Format(msgs.locale, "sourceSystemReady", nil)
 }
 
-// SourceSystemNext says "system audio on next session"
+// CaptureUnavailable says "System audio capture is unavailable on this device. Start listening from a Mac."
 // in the language the app shows.
-func SourceSystemNext() string { return In(i18n.Locale()).SourceSystemNext() }
+func CaptureUnavailable() string { return In(i18n.Locale()).CaptureUnavailable() }
 
-// SourceSystemNext says "system audio on next session"
+// CaptureUnavailable says "System audio capture is unavailable on this device. Start listening from a Mac."
 // in the language of msgs.
-func (msgs Messages) SourceSystemNext() string {
-	return Catalog.Format(msgs.locale, "sourceSystemNext", nil)
+func (msgs Messages) CaptureUnavailable() string {
+	return Catalog.Format(msgs.locale, "captureUnavailable", nil)
 }
 
 // ConnectHost says "Connect to host"
@@ -366,6 +476,46 @@ func ConnectHost() string { return In(i18n.Locale()).ConnectHost() }
 // in the language of msgs.
 func (msgs Messages) ConnectHost() string {
 	return Catalog.Format(msgs.locale, "connectHost", nil)
+}
+
+// ChooseHost says "Choose a nearby host"
+// in the language the app shows.
+func ChooseHost() string { return In(i18n.Locale()).ChooseHost() }
+
+// ChooseHost says "Choose a nearby host"
+// in the language of msgs.
+func (msgs Messages) ChooseHost() string {
+	return Catalog.Format(msgs.locale, "chooseHost", nil)
+}
+
+// ChooseHostHint says "Devices on this network appear below, or enter an address manually."
+// in the language the app shows.
+func ChooseHostHint() string { return In(i18n.Locale()).ChooseHostHint() }
+
+// ChooseHostHint says "Devices on this network appear below, or enter an address manually."
+// in the language of msgs.
+func (msgs Messages) ChooseHostHint() string {
+	return Catalog.Format(msgs.locale, "chooseHostHint", nil)
+}
+
+// EnterAddress says "Enter address manually"
+// in the language the app shows.
+func EnterAddress() string { return In(i18n.Locale()).EnterAddress() }
+
+// EnterAddress says "Enter address manually"
+// in the language of msgs.
+func (msgs Messages) EnterAddress() string {
+	return Catalog.Format(msgs.locale, "enterAddress", nil)
+}
+
+// BindAddress says "Listen address"
+// in the language the app shows.
+func BindAddress() string { return In(i18n.Locale()).BindAddress() }
+
+// BindAddress says "Listen address"
+// in the language of msgs.
+func (msgs Messages) BindAddress() string {
+	return Catalog.Format(msgs.locale, "bindAddress", nil)
 }
 
 // Disconnect says "Disconnect"
@@ -426,6 +576,16 @@ func StateLost() string { return In(i18n.Locale()).StateLost() }
 // in the language of msgs.
 func (msgs Messages) StateLost() string {
 	return Catalog.Format(msgs.locale, "stateLost", nil)
+}
+
+// ConnectionRefusedHint says "Nothing is listening at that address. On the host, choose Listen and press Start listening; one device must be the host."
+// in the language the app shows.
+func ConnectionRefusedHint() string { return In(i18n.Locale()).ConnectionRefusedHint() }
+
+// ConnectionRefusedHint says "Nothing is listening at that address. On the host, choose Listen and press Start listening; one device must be the host."
+// in the language of msgs.
+func (msgs Messages) ConnectionRefusedHint() string {
+	return Catalog.Format(msgs.locale, "connectionRefusedHint", nil)
 }
 
 // ClockOffset says "Clock offset"
@@ -640,11 +800,11 @@ func (msgs Messages) MonitorVolume() string {
 	return Catalog.Format(msgs.locale, "monitorVolume", nil)
 }
 
-// Footer says "For another device: set the client address to the host's LAN IP :47832, and allow incoming connections and local netw…"
+// Footer says "Hosts advertise themselves on the local network while listening. Pick a nearby host, or enter its LAN IP :47832; allo…"
 // in the language the app shows.
 func Footer() string { return In(i18n.Locale()).Footer() }
 
-// Footer says "For another device: set the client address to the host's LAN IP :47832, and allow incoming connections and local netw…"
+// Footer says "Hosts advertise themselves on the local network while listening. Pick a nearby host, or enter its LAN IP :47832; allo…"
 // in the language of msgs.
 func (msgs Messages) Footer() string {
 	return Catalog.Format(msgs.locale, "footer", nil)

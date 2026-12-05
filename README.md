@@ -6,15 +6,18 @@
 
 - mygo 原生 UI（macOS / Windows / iPhone / iPad 共用一套 Go 代码）
 - 顶部在「监听 / 连接」之间切换，只显示当前模式的面板
-- 界面支持跟随系统语言，或手动切换 English / 简体中文，并记住选择
+- 主界面只显示状态和一个主操作，统计、地址、音量等收进「详情」折叠项
+- 界面支持跟随系统语言，或手动切换 English / 简体中文，语言在「设置」菜单里
+- 局域网自动发现：主机用 Bonjour 广播 `_uniform._tcp`，客户端列出附近主机并可直接点选连接，手动填 IP 仍然可用
+- 客户端连上后自动开始会话，最后一个客户端断开后自动停止
 - TCP 主机 + 客户端
 - 基于单调 host clock 的 NTP 风格四时间戳同步
 - 按绝对帧号索引的 jitter buffer（缺帧补静音、迟到丢弃）
 - macOS：CoreAudio process tap 捕获系统音频（48 kHz stereo），`AVAudioSourceNode` 按音频设备的播放时间戳映射 host 时间并渲染
+- 主机也能本地延迟播放同一时间线（host monitor），方便和客户端直接对比同步
 - iOS：`AVAudioSourceNode` 客户端播放，`AVAudioSession` 后台音频、来电中断后恢复、输出路由与蓝牙延迟提示
 - iOS 不能捕获其他 App 的系统音频，所以 iOS 只作为客户端；host 仍用 macOS
-- 未构建 native module 时，回退到 440 Hz 测试音和 mygo `audio` 开发监视器
-- 测试覆盖：协议、时钟估计、抖动缓冲、真实 TCP 回环、跨设备时钟偏移、native 播放/捕获链路
+- 未构建 native module 时，主机会提示无法捕获系统音频；客户端播放回退到 mygo `audio` 开发监视器
 
 ## 运行
 
@@ -24,8 +27,9 @@
 # 一次即可
 go install github.com/egoist/mygo/cmd/mygo@v0.10.0
 
-# 构建 Swift native module（go run / go test 会加载它）
+# 构建 Swift native module（go run / mygo dev 会加载它）
 mygo native build -target host ./internal/engine
+mygo native build -target host ./internal/discovery
 
 go run .
 ```
@@ -34,14 +38,68 @@ go run .
 
 操作顺序：
 
-1. **Start host** — 默认监听 `:47832`
-2. 可选打开 **Capture system audio**（捕获系统输出；session 运行期间本机系统声音会被 mute，Uniform 自己的输出不计入捕获）
-3. **Connect** — 默认连接 `127.0.0.1:47832`
-4. **Start session** — 2 秒预缓冲后开始播放
+1. **监听 → Start listening** — 默认监听 `:47832`，捕获系统音频，同时用 Bonjour 广播
+2. 主机会捕获系统输出并在本机及客户端延迟播放；捕获期间 Mac 原声会被 mute，Uniform 自己的输出不计入捕获
+3. **连接** — 客户端会自动列出附近的主机，直接点主机那一行即可；也可以展开 **手动输入地址** 填 `IP:47832`
+4. 主机出现客户端后会自动开始会话 — 2 秒预缓冲后，Mac 和客户端同时播放
 
-勾选 **Play on this PC** 可以听到声音；界面会显示 offset、RTT、buffer、underrun、native output buffer 等实时数据。
+**Play on this device** 在 **设置** 里，音量和延迟播放统计在 **详情** 里；同一处还会显示 offset、RTT、buffer、underrun、native output buffer 等实时数据。
 
-两台 Mac 之间测试时，主机填 `:47832`，另一台客户端填主机的局域网 IP。macOS 第一次会询问是否允许接受传入连接。
+### 安装
+
+macOS：
+
+```sh
+mygo build
+open build/darwin-arm64/uniform-0.1.0-arm64.dmg
+# 或直接复制
+cp -R build/darwin-arm64/Uniform.app /Applications/
+open /Applications/Uniform.app
+```
+
+当前构建是 ad-hoc 签名，只适合在这台 Mac 上运行；复制到另一台 Mac 时 Gatekeeper 可能拦截，需要在「系统设置 → 隐私与安全性」里允许，或者配置 Developer ID 后重新签名/公证。
+
+iOS 模拟器：
+
+```sh
+mygo build -platform ios/simulator
+xcrun simctl boot "iPhone 17 Pro" 2>/dev/null || true
+xcrun simctl install booted build/ios-simulator/Uniform.app
+xcrun simctl launch booted dev.uniform.app
+```
+
+iPhone 真机（`mygo.json` 已配置 Personal Team `NJ5SYLNGW7` 和 `"distribution": "development"`）：
+
+```sh
+# 构建开发版 IPA
+mygo build -platform ios
+
+# 首次连接先配对；安装时手机必须解锁
+mygo devices
+xcrun devicectl manage pair --device "<设备名称或 UUID>"
+xcrun devicectl device install app --device "<设备名称或 UUID>" build/ios-arm64/uniform-0.1.0.ipa
+xcrun devicectl device process launch --device "<设备名称或 UUID>" dev.uniform.app
+```
+
+第一次启动前，要在 iPhone 的「设置 → 通用 → VPN 与设备管理 → 开发者 App」里信任 `Apple Development` 证书，并确认已打开 Developer Mode。Personal Team 的描述文件 7 天后过期，到期后重新构建、安装即可。
+
+### 跨设备使用
+
+1. Mac 打开 Uniform，模式选 **监听**，点 **Start listening**；它会用 Bonjour 广播。可顺手记下 `ipconfig getifaddr en0` 的局域网 IP（当前机器是 `192.168.1.2`）作为备用。
+2. 另一台设备选 **连接**，等 **附近的主机 / Nearby hosts** 出现，直接点该主机那一行。第一次会询问本地网络权限，选择允许；iOS 模拟器也可以展开 **手动输入地址** 填 `127.0.0.1:47832`。
+3. 如果列表一直为空，展开 **手动输入地址** 填 `192.168.1.2:47832` 再点 **Connect to host**，并检查两台设备是否在同一 Wi-Fi、是否开启了 AP 隔离。
+4. Mac 的客户端列表出现设备后会自动开始会话，2 秒预缓冲后开始播放。
+5. 会话期间这台 Mac 的系统原声会被 mute，由本机和客户端延迟播放捕获到的音频。
+6. 蓝牙输出会显示延迟警告；判断同步精度时请用有线或内置扬声器。
+
+### 自动发现
+
+`internal/discovery` 是一个 Swift native module，直接用系统 DNS-SD API 发布和浏览 `_uniform._tcp`：
+
+- 主机点 **Start listening** 后注册 Bonjour 服务，TXT 记录带 `v=1`；停止监听时注销。
+- 客户端进入 **连接** 模式后开始浏览，选中主机时优先使用局域网 IPv4，避免误连 `127.0.0.1` 或链路本地地址。
+- 没有使用纯 Go 的组播 mDNS：iOS 对原始 multicast socket 需要单独审批的 `com.apple.developer.networking.multicast` entitlement，而 Bonjour 不需要。
+- `mygo.json` 的 macOS 和 iOS `infoPlist` 都声明了 `NSBonjourServices = ["_uniform._tcp"]` 和 `NSLocalNetworkUsageDescription`。
 
 ### iOS
 
@@ -56,34 +114,9 @@ xcrun simctl launch booted dev.uniform.app
 mygo dev -platform ios -device "iPhone 17 Pro"
 ```
 
-iOS 上客户端地址填 Mac 主机的局域网 IP；第一次连接时系统会询问本地网络权限。真机需要 `mygo.json` 里的 `ios.team`、Xcode 里的开发团队/描述文件，并打开 Developer Mode。
+iOS 上进入连接模式后会自动浏览附近主机；第一次会询问本地网络权限。手动输入时填 Mac 主机的局域网 IP。真机使用 `ios.team` + Xcode 自动生成的开发描述文件安装，并需要打开 Developer Mode。
 
 锁屏/后台播放靠 `UIBackgroundModes: audio` 和 `AVAudioSession` 的 `.playback` category。来电等中断结束后，如果系统允许，播放会从当前 host 时间线恢复，不会去追赶中断期间已经过期的帧。
-
-## 测试
-
-```sh
-go test ./...
-go vet ./...
-```
-
-`internal/host` 里有一个本机回环集成测试：真实 TCP、真实 ping/pong、真实音频块。
-`internal/nativeplayer` 会真的打开音频输出，验证 host 时间线、jitter buffer 和 `AVAudioSourceNode` 的整条链路。没有构建 native module 时，这些测试会自动跳过。
-
-捕获测试默认跳过，因为 process tap 只有在系统有声音输出时才会产生 buffer（运行期间本机输出会被 mute 一小段时间）：
-
-```sh
-# 先播放一点音乐，再跑
-UNIFORM_AUDIO_TEST=1 go test ./... -v
-```
-
-iOS 不能跑 `go test`，所以 App 里有一个环境变量触发的自检：自己起 host、连自己、开 session，检查 native player 是否在渲染、underrun 和音频路由。把 App 切到后台后它还会继续记录 render frame，用来验证后台音频：
-
-```sh
-xcrun simctl terminate booted dev.uniform.app 2>/dev/null || true
-SIMCTL_CHILD_UNIFORM_SELFTEST=1 xcrun simctl launch --console booted dev.uniform.app
-# 看到 UNIFORM SELFTEST OK 后 Ctrl-C；期间可以打开别的 App 测试后台播放
-```
 
 ## 结构
 
@@ -96,29 +129,31 @@ internal/timeline/     host 时间 ↔ 音频帧
 internal/host/         TCP 主机、会话、音源、系统音频 CaptureSource
 internal/client/       TCP 客户端、时钟、接收缓冲
 internal/engine/       Swift native module：Clock / Capturer（macOS）/ Player（macOS + iOS）
+internal/discovery/    Swift native module：Bonjour（DNS-SD）Browser / Advertiser
+discovery.go           App 的自动发现集成、地址排序和附近主机列表
 internal/nativeplayer/ 把 client 的 jitter buffer 喂给 AVAudioSourceNode
 internal/monitor/      mygo `audio` 开发监视器（native module 不可用时回退）
 locales/               UI 文案：en.json、zh-Hans.json 和生成的 catalog_gen.go
 app.go                 mygo UI
-selftest.go            iOS App 内的端到端自检（UNIFORM_SELFTEST=1）
 ```
 
-界面语言走 mygo 的 catalog：改完 `locales/*.json` 后运行 `mygo generate` 重新生成 `locales/catalog_gen.go`。语言菜单里「跟随系统」之外的选项会由 mygo 持久化。
+界面语言走 mygo 的 catalog：改完 `locales/*.json` 后运行 `mygo generate` 重新生成 `locales/catalog_gen.go`。在 **设置 → Language** 里选择的语言会由 mygo 持久化。
 
 `internal/engine` 是 mygo native module：`engine.go` 声明 Go 接口，`swift/` 是 Swift 实现，`engine_native.go` 和 `engine.mygo.swift` 由 mygo 生成，不要手改。
 
 ## 时钟和同步
 
-所有网络时间戳、时间线和 native 渲染都使用各机器自己的**单调时钟**，单位纳秒。macOS/iOS 上通过 `mach_absolute_time`（换算成纳秒）与 `AVAudioSourceNode` 的 render timestamp 直接对齐；clock sync 只估计两台机器时钟之间的 offset，因此绝对原点不重要。Go 测试里会让 host 和 client 使用相差数秒的时钟原点，验证这条转换链。
+所有网络时间戳、时间线和 native 渲染都使用各机器自己的**单调时钟**，单位纳秒。macOS/iOS 上通过 `mach_absolute_time`（换算成纳秒）与 `AVAudioSourceNode` 的 render timestamp 直接对齐；clock sync 只估计两台机器时钟之间的 offset，因此绝对原点不重要。
 
 播放路径不在音频回调里调用 Go：Go 提前把 PCM 推进 native ring，Swift render callback 用设备给出的播放 host time 计算当前帧号，再从 ring 取帧。缺帧输出静音并记 underrun。
 
 ## 已知限制 / 下一步
 
-1. iOS 还需要真机验证锁屏、本地网络权限弹窗、蓝牙/AirPlay 输出和真实来电中断；模拟器上的后台自检已通过。
-2. 用麦克风录制多设备声音，互相关测偏移；先验证两台设备 < 10 ms，再扩展三台。
-3. capture 尚未处理默认输出设备切换和 tap 重启；非 48 kHz 输出设备会直接报错，而不是重采样。
-4. native ring 目前用锁保护（开发够用）；下一步改成 lock-free SPSC，减少音频线程阻塞风险。
-5. Windows 端仍是开发监视器；如果以后也要当主机，需要接 WASAPI loopback。
-6. 跨设备时钟漂移还没有做长期校正，当前依赖 host 和 client 的单调时钟本身足够接近。
-7. iOS 只实现了音频播放；控制中心/锁屏的 Now Playing 信息和远程控制还没接。
+1. 自动发现目前只有 Apple 平台实现；Windows 仍需手动填 IP。若 iOS 本地网络权限被拒绝，需要到系统设置里重新允许。
+2. 锁屏、蓝牙/AirPlay 输出和真实来电中断仍需要在不同硬件上人工确认。
+3. 用麦克风录制多设备声音，互相关测偏移；先验证两台设备 < 10 ms，再扩展三台。
+4. capture 尚未处理默认输出设备切换和 tap 重启；非 48 kHz 输出设备会直接报错，而不是重采样。
+5. native ring 目前用锁保护（开发够用）；下一步改成 lock-free SPSC，减少音频线程阻塞风险。
+6. Windows 端仍是开发监视器；如果以后也要当主机，需要接 WASAPI loopback。
+7. 跨设备时钟漂移还没有做长期校正，当前依赖 host 和 client 的单调时钟本身足够接近。
+8. iOS 只实现了音频播放；控制中心/锁屏的 Now Playing 信息和远程控制还没接。

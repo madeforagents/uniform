@@ -10,14 +10,18 @@
   "macos": {
     "minimumSystemVersion": "14.2",
     "infoPlist": {
-      "NSAudioCaptureUsageDescription": "Uniform records system audio to play it in sync on nearby devices."
+      "NSAudioCaptureUsageDescription": "Uniform records system audio to play it in sync on nearby devices.",
+      "NSLocalNetworkUsageDescription": "Uniform finds and advertises hosts on your local network to receive synchronized audio.",
+      "NSBonjourServices": ["_uniform._tcp"]
     }
   },
   "ios": {
     "minimumSystemVersion": "17.0",
+    "team": "NJ5SYLNGW7",
+    "distribution": "development",
     "backgroundModes": ["audio"],
     "infoPlist": {
-      "NSLocalNetworkUsageDescription": "Uniform finds the host on your local network to receive synchronized audio.",
+      "NSLocalNetworkUsageDescription": "Uniform finds hosts on your local network to receive synchronized audio.",
       "NSBonjourServices": ["_uniform._tcp"]
     }
   }

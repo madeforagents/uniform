@@ -66,7 +66,7 @@ func (s *CaptureSource) run(ctx context.Context) {
 	}
 }
 
-// Read fills dst. Missing audio is silence, as the tone source would be.
+// Read fills dst. Missing audio is silence.
 func (s *CaptureSource) Read(dst []int16) error {
 	s.mu.Lock()
 	n := copy(dst, s.queue)

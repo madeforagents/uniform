@@ -30,7 +30,7 @@ func newServer(t *testing.T) *host.Server {
 		Prebuffer:  300 * time.Millisecond,
 		SampleRate: 48000,
 		Channels:   2,
-		Source:     host.NewToneSource(48000, 2, 440),
+		Source:     host.NewSilenceSource(),
 	})
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
@@ -56,17 +56,17 @@ func TestSetSourceOnlyBetweenSessions(t *testing.T) {
 	t.Cleanup(c.Close)
 	waitFor(t, 3*time.Second, "sync", func() bool { return c.Snapshot().Synced })
 
-	if err := srv.SetSource(host.NewToneSource(48000, 2, 880)); err != nil {
+	if err := srv.SetSource(host.NewSilenceSource()); err != nil {
 		t.Fatal(err)
 	}
 	if err := srv.StartSession(); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.SetSource(host.NewToneSource(48000, 2, 440)); err == nil {
+	if err := srv.SetSource(host.NewSilenceSource()); err == nil {
 		t.Fatal("SetSource succeeded during a session")
 	}
 	srv.StopSession()
-	if err := srv.SetSource(host.NewToneSource(48000, 2, 440)); err != nil {
+	if err := srv.SetSource(host.NewSilenceSource()); err != nil {
 		t.Fatalf("SetSource after the session: %v", err)
 	}
 }

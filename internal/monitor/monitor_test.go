@@ -10,6 +10,17 @@ import (
 	"uniform/internal/monitor"
 )
 
+type stepSource struct{}
+
+func (stepSource) Read(dst []int16) error {
+	for i := range dst {
+		dst[i] = 1000
+	}
+	return nil
+}
+
+func (stepSource) Reset() {}
+
 func TestReadFollowsTimeline(t *testing.T) {
 	srv := host.New(host.Config{
 		Addr:       "127.0.0.1:0",
@@ -17,7 +28,7 @@ func TestReadFollowsTimeline(t *testing.T) {
 		Prebuffer:  300 * time.Millisecond,
 		SampleRate: 48000,
 		Channels:   2,
-		Source:     host.NewToneSource(48000, 2, 440),
+		Source:     stepSource{},
 	})
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)

@@ -5,8 +5,7 @@
 //
 // The module is built by mygo for macOS (and later iOS); on machines where
 // the native library has not been built its constructors return
-// errors.ErrUnsupported and the app falls back to the tone source and the
-// development monitor.
+// errors.ErrUnsupported and the app falls back to the development monitor.
 package engine
 
 import (
