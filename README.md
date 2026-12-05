@@ -4,7 +4,9 @@
 
 ## 现在能跑什么
 
-- mygo 原生 UI（macOS / Windows / iPhone / iPad 共用一套 Go 代码，窄屏自动改成上下布局）
+- mygo 原生 UI（macOS / Windows / iPhone / iPad 共用一套 Go 代码）
+- 顶部在「监听 / 连接」之间切换，只显示当前模式的面板
+- 界面支持跟随系统语言，或手动切换 English / 简体中文，并记住选择
 - TCP 主机 + 客户端
 - 基于单调 host clock 的 NTP 风格四时间戳同步
 - 按绝对帧号索引的 jitter buffer（缺帧补静音、迟到丢弃）
@@ -96,9 +98,12 @@ internal/client/       TCP 客户端、时钟、接收缓冲
 internal/engine/       Swift native module：Clock / Capturer（macOS）/ Player（macOS + iOS）
 internal/nativeplayer/ 把 client 的 jitter buffer 喂给 AVAudioSourceNode
 internal/monitor/      mygo `audio` 开发监视器（native module 不可用时回退）
+locales/               UI 文案：en.json、zh-Hans.json 和生成的 catalog_gen.go
 app.go                 mygo UI
 selftest.go            iOS App 内的端到端自检（UNIFORM_SELFTEST=1）
 ```
+
+界面语言走 mygo 的 catalog：改完 `locales/*.json` 后运行 `mygo generate` 重新生成 `locales/catalog_gen.go`。语言菜单里「跟随系统」之外的选项会由 mygo 持久化。
 
 `internal/engine` 是 mygo native module：`engine.go` 声明 Go 接口，`swift/` 是 Swift 实现，`engine_native.go` 和 `engine.mygo.swift` 由 mygo 生成，不要手改。
 

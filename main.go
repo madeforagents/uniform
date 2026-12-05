@@ -18,6 +18,7 @@ import (
 func main() {
 	a := newApp()
 	mygo.App.WhenReady(func() {
+		a.localeChoice = mygo.App.ChosenLocale()
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:   "Uniform",
 			Width:   960,

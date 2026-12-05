@@ -6,6 +6,7 @@
   "license": "MIT",
   "main": ".",
   "out": "build",
+  "i18n": { "dir": "locales", "source": "en" },
   "macos": {
     "minimumSystemVersion": "14.2",
     "infoPlist": {

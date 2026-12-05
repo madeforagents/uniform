@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,12 @@ import (
 	"uniform/internal/host"
 	"uniform/internal/monitor"
 	"uniform/internal/nativeplayer"
+	"uniform/locales"
+)
+
+const (
+	modeListen = iota
+	modeConnect
 )
 
 // audioOutput is what the client can play through: the native
@@ -42,6 +49,9 @@ type App struct {
 	outKind    string
 	captureSrc *host.CaptureSource
 
+	mode         int
+	localeChoice string
+
 	hostAddr         string
 	clientAddr       string
 	hostErr          string
@@ -59,13 +69,16 @@ func newApp() *App {
 		clk = clock.Func(c.Now)
 	}
 	clientAddr := "127.0.0.1:47832"
+	mode := modeListen
 	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
 		// A phone is not the host: leave this for the Mac's LAN address.
 		clientAddr = ""
+		mode = modeConnect
 	}
 	a := &App{
 		hostAddr:   ":47832",
 		clientAddr: clientAddr,
+		mode:       mode,
 		clk:        clk,
 		monitorOn:  true,
 		volume:     0.15,
@@ -80,42 +93,62 @@ func newApp() *App {
 func (a *App) view(c *ui.Context) {
 	t := c.Theme()
 	s := a.snapshot()
+	l := locales.In(c.Locale())
 
 	ui.Scroll(c).Fill().Padding(20).Gap(14).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 			ui.Text(c, "Uniform").FontSize(26).Bold()
-			ui.Text(c, "synchronized audio lab").FontSize(13).TextColor(t.TextMuted)
+			ui.Text(c, l.AppSubtitle()).FontSize(13).TextColor(t.TextMuted)
+			ui.Spacer(c)
+			a.languageMenu(c, l, c.Locale())
 		})
-		ui.Text(c, "Real TCP, NTP-style clock sync and a jitter buffer. On Apple platforms playback runs through AVAudioSourceNode on the host clock; elsewhere MyGo's development monitor is used.").
-			FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, l.AppIntro()).FontSize(12).TextColor(t.TextMuted)
 
-		if s.stacked {
-			ui.Column(c).FillWidth().Gap(14).Children(func() {
-				a.hostCard(c, s)
-				a.clientCard(c, s)
-			})
+		mode := s.mode
+		if ui.Segmented(c.Key("mode"), &mode, l.Listen(), l.Connect()).FillEqually().Changed() {
+			a.setMode(mode)
+		}
+		if s.mode == modeListen {
+			a.hostCard(c, s, l)
 		} else {
-			ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Stretch).Children(func() {
-				a.hostCard(c, s)
-				a.clientCard(c, s)
-			})
+			a.clientCard(c, s, l)
 		}
 
-		ui.Text(c, "For another device: set the client address to the host's LAN IP :47832, and allow incoming connections and local network access when the system asks.").
-			FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, l.Footer()).FontSize(12).TextColor(t.TextMuted)
 	})
 }
 
-func (a *App) hostCard(c *ui.Context, s viewState) {
+func (a *App) languageMenu(c *ui.Context, l locales.Messages, locale string) {
+	label := "English"
+	if strings.HasPrefix(locale, "zh") {
+		label = "简体中文"
+	}
+	ui.MenuButton(c, label, func(m *ui.Menu) {
+		a.mu.Lock()
+		chosen := a.localeChoice
+		a.mu.Unlock()
+		if m.Item(l.FollowSystem()).Radio(chosen == "").Chosen() {
+			a.setLocale("")
+		}
+		if m.Item("English").Radio(chosen == "en").Chosen() {
+			a.setLocale("en")
+		}
+		if m.Item("简体中文").Radio(strings.HasPrefix(chosen, "zh")).Chosen() {
+			a.setLocale("zh-Hans")
+		}
+	}).Label(l.Language())
+}
+
+func (a *App) hostCard(c *ui.Context, s viewState, l locales.Messages) {
 	t := c.Theme()
-	card(c, "Host", !s.stacked, func() {
+	card(c, l.HostTitle(), func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("host-addr"), &a.hostAddr).Placeholder(":47832").Grow(1)
+			ui.TextInput(c.Key("host-addr"), &a.hostAddr).Placeholder(l.HostAddrPlaceholder()).Grow(1)
 			if s.hostRunning {
-				if ui.Button(c.Key("host-stop"), "Stop host").Clicked() {
+				if ui.Button(c.Key("host-stop"), l.StopHost()).Clicked() {
 					a.stopHost()
 				}
-			} else if ui.PrimaryButton(c.Key("host-start"), "Start host").Clicked() {
+			} else if ui.PrimaryButton(c.Key("host-start"), l.StartHost()).Clicked() {
 				a.startHost()
 			}
 		})
@@ -126,34 +159,34 @@ func (a *App) hostCard(c *ui.Context, s viewState) {
 				if ui.Switch(c.Key("capture-system"), &on).Changed() && !s.host.Started {
 					a.setCaptureOn(on)
 				}
-				ui.Text(c, "Capture system audio").FontSize(12)
+				ui.Text(c, l.CaptureSystemAudio()).FontSize(12)
 				if !s.captureAvailable {
-					ui.Text(c, "· native module not built").FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, "· "+l.NativeModuleMissing()).FontSize(11).TextColor(t.TextMuted)
 				}
 			})
 			if s.captureOn && s.captureAvailable {
-				ui.Text(c, "System output is muted on this Mac while a session runs.").FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, l.SystemAudioMuted()).FontSize(11).TextColor(t.TextMuted)
 			}
 		}
-		stat(c, "State", hostState(s))
-		stat(c, "Address", s.host.Addr)
-		stat(c, "Source", sourceState(s))
-		stat(c, "Clients", fmt.Sprintf("%d", len(s.host.Clients)))
+		stat(c, l.State(), hostState(s, l))
+		stat(c, l.Address(), s.host.Addr)
+		stat(c, l.Source(), sourceState(s, l))
+		stat(c, l.Clients(), fmt.Sprintf("%d", len(s.host.Clients)))
 		for _, p := range s.host.Clients {
-			ui.Textf(c, "• %s  %s  %d pings", p.Name, p.Remote, p.Pings).FontSize(12)
+			ui.Text(c, l.PeerLine(p.Name, p.Remote, fmt.Sprintf("%d", p.Pings))).FontSize(12)
 		}
 		if len(s.host.Clients) == 0 {
-			ui.Text(c, "Connect a client before starting a session.").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, l.ConnectFirst()).FontSize(12).TextColor(t.TextMuted)
 		}
 
 		ui.Divider(c)
 		ui.Row(c).Gap(8).Children(func() {
-			start := ui.PrimaryButton(c.Key("session-start"), "Start session").
+			start := ui.PrimaryButton(c.Key("session-start"), l.StartSession()).
 				Disabled(!s.hostRunning || len(s.host.Clients) == 0 || s.host.Started)
 			if start.Clicked() {
 				a.startSession()
 			}
-			stop := ui.Button(c.Key("session-stop"), "Stop session").Disabled(!s.host.Started)
+			stop := ui.Button(c.Key("session-stop"), l.StopSession()).Disabled(!s.host.Started)
 			if stop.Clicked() {
 				a.stopSession()
 			}
@@ -164,7 +197,10 @@ func (a *App) hostCard(c *ui.Context, s viewState) {
 			if until < 0 {
 				until = 0
 			}
-			stat(c, "Timeline", fmt.Sprintf("frame %d · starts in %s", s.host.NextFrame, until.Round(time.Millisecond)))
+			stat(c, l.Timeline(), l.TimelineFrame(
+				fmt.Sprintf("%d", s.host.NextFrame),
+				until.Round(time.Millisecond).String(),
+			))
 		}
 		if s.host.LastError != "" {
 			ui.Text(c, s.host.LastError).FontSize(12).TextColor(t.Danger)
@@ -175,67 +211,72 @@ func (a *App) hostCard(c *ui.Context, s viewState) {
 	})
 }
 
-func (a *App) clientCard(c *ui.Context, s viewState) {
+func (a *App) clientCard(c *ui.Context, s viewState, l locales.Messages) {
 	t := c.Theme()
-	card(c, "Client", !s.stacked, func() {
+	card(c, l.ClientTitle(), func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("client-addr"), &a.clientAddr).Placeholder("host LAN IP:47832").Grow(1)
+			ui.TextInput(c.Key("client-addr"), &a.clientAddr).Placeholder(l.ClientAddrPlaceholder()).Grow(1)
 			switch {
 			case s.clientActive:
-				if ui.Button(c.Key("client-stop"), "Disconnect").Clicked() {
+				if ui.Button(c.Key("client-stop"), l.Disconnect()).Clicked() {
 					a.disconnectClient()
 				}
 			case s.connecting:
-				ui.Button(c.Key("client-connecting"), "Connecting…").Disabled(true)
+				ui.Button(c.Key("client-connecting"), l.Connecting()).Disabled(true)
 			default:
-				if ui.PrimaryButton(c.Key("client-start"), "Connect").Clicked() {
+				if ui.PrimaryButton(c.Key("client-start"), l.ConnectHost()).Clicked() {
 					a.connectClient()
 				}
 			}
 		})
 
-		state := "disconnected"
+		state := l.StateDisconnected()
 		if s.connecting {
-			state = "connecting"
+			state = l.StateConnecting()
 		} else if s.clientConnected {
-			state = "connected"
+			state = l.StateConnected()
 		} else if s.clientActive {
-			state = "connection lost"
+			state = l.StateLost()
 		}
-		stat(c, "State", state)
+		stat(c, l.State(), state)
 		if s.client.Synced {
-			stat(c, "Clock offset", fmt.Sprintf("%+.3f ms", s.client.OffsetMS))
-			stat(c, "Clock RTT", fmt.Sprintf("%.3f ms", s.client.RTTMS))
+			stat(c, l.ClockOffset(), fmt.Sprintf("%+.3f ms", s.client.OffsetMS))
+			stat(c, l.ClockRTT(), fmt.Sprintf("%.3f ms", s.client.RTTMS))
 		} else {
-			stat(c, "Clock", "syncing…")
+			stat(c, l.Clock(), l.Syncing())
 		}
 		if s.client.Started {
-			stat(c, "Timeline", "playing")
-			stat(c, "Buffer", fmt.Sprintf("%.1f ms (%d frames)", s.client.BufferedMS, s.client.BufferedFrames))
-			stat(c, "Underruns", fmt.Sprintf("%d", s.client.Underruns))
-			stat(c, "Chunks", fmt.Sprintf("%d · %.1f KB", s.client.Chunks, float64(s.client.Bytes)/1024))
+			stat(c, l.Timeline(), l.Playing())
+			stat(c, l.Buffer(), l.BufferValue(
+				fmt.Sprintf("%.1f", s.client.BufferedMS),
+				fmt.Sprintf("%d", s.client.BufferedFrames),
+			))
+			stat(c, l.Underruns(), fmt.Sprintf("%d", s.client.Underruns))
+			stat(c, l.Chunks(), l.ChunksValue(
+				fmt.Sprintf("%d", s.client.Chunks),
+				fmt.Sprintf("%.1f", float64(s.client.Bytes)/1024),
+			))
 			if s.client.LastChunkAgeMS > 0 {
-				stat(c, "Last chunk", fmt.Sprintf("%.1f ms ago", s.client.LastChunkAgeMS))
+				stat(c, l.LastChunk(), l.LastChunkValue(fmt.Sprintf("%.1f", s.client.LastChunkAgeMS)))
 			}
 		}
 
 		ui.Divider(c)
-		stat(c, "Output", outState(s))
+		stat(c, l.Output(), outState(s, l))
 		if s.nativeOut && s.client.Started {
-			stat(c, "Output buffer", fmt.Sprintf("%.1f ms", float64(s.playerStats.BufferedFrames)*1000/48000))
-			stat(c, "Output underruns", fmt.Sprintf("%d", s.playerStats.Underruns))
+			stat(c, l.OutputBuffer(), fmt.Sprintf("%.1f ms", float64(s.playerStats.BufferedFrames)*1000/48000))
+			stat(c, l.OutputUnderruns(), fmt.Sprintf("%d", s.playerStats.Underruns))
 			if s.playerStats.OutputName != "" {
 				route := s.playerStats.OutputName
 				if s.playerStats.OutputType != "" {
 					route += " · " + s.playerStats.OutputType
 				}
-				stat(c, "Route", route)
+				stat(c, l.Route(), route)
 				if s.playerStats.OutputLatencyMS > 0 {
-					stat(c, "Output latency", fmt.Sprintf("%.1f ms", s.playerStats.OutputLatencyMS))
+					stat(c, l.OutputLatency(), fmt.Sprintf("%.1f ms", s.playerStats.OutputLatencyMS))
 				}
 				if s.playerStats.Bluetooth {
-					ui.Text(c, "Bluetooth output adds latency that the other devices cannot compensate for; use a wired or built-in output to judge sync.").
-						FontSize(11).TextColor(t.Warning)
+					ui.Text(c, l.BluetoothWarning()).FontSize(11).TextColor(t.Warning)
 				}
 			}
 		}
@@ -244,10 +285,10 @@ func (a *App) clientCard(c *ui.Context, s viewState) {
 			if ui.Switch(c.Key("monitor"), &on).Changed() {
 				a.setMonitorOn(on)
 			}
-			ui.Text(c, "Play on this PC").FontSize(12)
+			ui.Text(c, l.PlayOnThisDevice()).FontSize(12)
 		})
 		vol := s.volume
-		if ui.Slider(c.Key("volume"), &vol, 0, 1).Label("Monitor volume").Changed() {
+		if ui.Slider(c.Key("volume"), &vol, 0, 1).Label(l.MonitorVolume()).Changed() {
 			a.setVolume(vol)
 		}
 
@@ -260,19 +301,14 @@ func (a *App) clientCard(c *ui.Context, s viewState) {
 	})
 }
 
-func card(c *ui.Context, title string, grow bool, body func()) {
+func card(c *ui.Context, title string, body func()) {
 	t := c.Theme()
-	column := ui.Column(c).Padding(16).Gap(10).Radius(12).
-		Background(t.Surface).Border(1, t.Border)
-	if grow {
-		column.Grow(1).Basis(0)
-	} else {
-		column.FillWidth()
-	}
-	column.Children(func() {
-		ui.Text(c, title).FontSize(16).Bold()
-		body()
-	})
+	ui.Column(c).FillWidth().Padding(16).Gap(10).Radius(12).
+		Background(t.Surface).Border(1, t.Border).
+		Children(func() {
+			ui.Text(c, title).FontSize(16).Bold()
+			body()
+		})
 }
 
 func stat(c *ui.Context, label, value string) {
@@ -283,35 +319,39 @@ func stat(c *ui.Context, label, value string) {
 	})
 }
 
-func hostState(s viewState) string {
+func hostState(s viewState, l locales.Messages) string {
 	switch {
 	case s.host.Started:
-		return "session running"
+		return l.HostSessionRunning()
 	case s.hostRunning:
-		return "listening"
+		return l.HostListening()
 	default:
-		return "stopped"
+		return l.HostStopped()
 	}
 }
 
-func outState(s viewState) string {
-	if s.outKind == "" {
-		return "not open"
+func outState(s viewState, l locales.Messages) string {
+	switch s.outKind {
+	case "native":
+		return l.OutputNative()
+	case "development":
+		return l.OutputDevelopment()
+	default:
+		return l.NotOpen()
 	}
-	return s.outKind
 }
 
-func sourceState(s viewState) string {
+func sourceState(s viewState, l locales.Messages) string {
 	if s.host.Started && s.captureActive {
-		return "system audio (muted locally)"
+		return l.SourceSystem()
 	}
 	if s.host.Started {
-		return "440 Hz test tone"
+		return l.SourceTone()
 	}
 	if s.captureOn {
-		return "system audio on next session"
+		return l.SourceSystemNext()
 	}
-	return "440 Hz test tone"
+	return l.SourceTone()
 }
 
 // --- actions ---------------------------------------------------------------
@@ -517,14 +557,14 @@ func (a *App) applyMonitor() {
 				native = np
 				out = np
 				a.nativeOut = np
-				a.outKind = "native · AVAudioSourceNode"
+				a.outKind = "native"
 			} else {
 				np.Close()
 			}
 		}
 		if out == nil {
 			out = monitor.New(cli)
-			a.outKind = "mygo · development monitor"
+			a.outKind = "development"
 		}
 		a.out = out
 	}
@@ -556,6 +596,38 @@ func (a *App) setMonitorOn(on bool) {
 	a.monitorOn = on
 	a.mu.Unlock()
 	a.applyMonitor()
+	a.invalidate()
+}
+
+func (a *App) setMode(mode int) {
+	if mode != modeListen && mode != modeConnect {
+		return
+	}
+	a.mu.Lock()
+	old := a.mode
+	if old == mode {
+		a.mu.Unlock()
+		return
+	}
+	a.mode = mode
+	a.hostErr = ""
+	a.clientErr = ""
+	a.mu.Unlock()
+
+	switch old {
+	case modeListen:
+		a.stopHost()
+	case modeConnect:
+		a.disconnectClient()
+	}
+	a.invalidate()
+}
+
+func (a *App) setLocale(tag string) {
+	a.mu.Lock()
+	a.localeChoice = tag
+	a.mu.Unlock()
+	mygo.App.SetLocale(tag)
 	a.invalidate()
 }
 
@@ -603,8 +675,8 @@ type viewState struct {
 	hostRunning      bool
 	clientActive     bool
 	clientConnected  bool
+	mode             int
 	connecting       bool
-	stacked          bool
 	monitorOn        bool
 	captureOn        bool
 	captureActive    bool
@@ -624,6 +696,7 @@ func (a *App) snapshot() viewState {
 	st := viewState{
 		hostRunning:      srv != nil,
 		clientActive:     cli != nil,
+		mode:             a.mode,
 		connecting:       a.connecting,
 		monitorOn:        a.monitorOn,
 		captureOn:        a.captureOn,
@@ -636,13 +709,8 @@ func (a *App) snapshot() viewState {
 		nativeOut:        a.nativeOut != nil,
 	}
 	native := a.nativeOut
-	win := a.win
 	a.mu.Unlock()
 
-	if win != nil {
-		width, _ := win.Size()
-		st.stacked = width < 760
-	}
 	if srv != nil {
 		st.host = srv.Snapshot()
 		st.hostRunning = st.host.Running
