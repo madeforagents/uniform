@@ -1,0 +1,22 @@
+{
+  "name": "Uniform",
+  "slug": "uniform",
+  "identifier": "dev.uniform.app",
+  "version": "0.1.0",
+  "license": "MIT",
+  "main": ".",
+  "out": "build",
+  "macos": {
+    "minimumSystemVersion": "14.2",
+    "infoPlist": {
+      "NSAudioCaptureUsageDescription": "Uniform records system audio to play it in sync on nearby devices."
+    }
+  },
+  "ios": {
+    "backgroundModes": ["audio"],
+    "infoPlist": {
+      "NSLocalNetworkUsageDescription": "Uniform finds the host on your local network to receive synchronized audio.",
+      "NSBonjourServices": ["_uniform._tcp"]
+    }
+  }
+}
