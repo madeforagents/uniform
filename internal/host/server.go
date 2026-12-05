@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"uniform/internal/clock"
 	"uniform/internal/proto"
 )
 
@@ -30,6 +31,9 @@ type Config struct {
 	Prebuffer time.Duration
 	// Source produces the audio. A 440 Hz tone by default.
 	Source Source
+	// Clock is the host clock used for pings and the session timeline. The
+	// native engine's clock on Apple platforms; wall time by default.
+	Clock clock.Clock
 }
 
 // Server is a running TCP host.
@@ -61,6 +65,7 @@ type PeerInfo struct {
 // Snapshot is a consistent view for the UI.
 type Snapshot struct {
 	Running     bool
+	NowNS       int64
 	Addr        string
 	Started     bool
 	SessionID   string
@@ -100,8 +105,14 @@ func New(cfg Config) *Server {
 	if cfg.Source == nil {
 		cfg.Source = NewToneSource(cfg.SampleRate, cfg.Channels, 440)
 	}
+	if cfg.Clock == nil {
+		cfg.Clock = clock.Wall()
+	}
 	return &Server{cfg: cfg, peers: make(map[*peer]struct{})}
 }
+
+// Now returns the host's clock in nanoseconds.
+func (s *Server) Now() int64 { return s.cfg.Clock.Now() }
 
 // Start listens for clients. It returns once the listener is open.
 func (s *Server) Start() error {
@@ -133,6 +144,21 @@ func (s *Server) Addr() string {
 	return s.cfg.Addr
 }
 
+// SetSource replaces the audio source for the next session. The caller
+// keeps ownership of the old source. It fails while a session is running.
+func (s *Server) SetSource(src Source) error {
+	if src == nil {
+		return errors.New("host: nil source")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started {
+		return errors.New("host: session already started")
+	}
+	s.cfg.Source = src
+	return nil
+}
+
 // StartSession sends the common timeline and begins broadcasting audio.
 // Clients must already be connected: a client that joins later receives no
 // earlier frames and waits for the next session.
@@ -152,14 +178,15 @@ func (s *Server) StartSession() error {
 	pre := s.cfg.Prebuffer
 	s.started = true
 	s.startedAt = time.Now()
-	s.startAt = time.Now().Add(pre).UnixNano()
+	s.startAt = s.cfg.Clock.Now() + int64(pre)
 	s.nextFrame = 0
 	s.sessionID = newID()
 	s.lastErr = ""
 	s.stopCh = make(chan struct{})
 	stopCh := s.stopCh
 
-	s.cfg.Source.Reset()
+	source := s.cfg.Source
+	source.Reset()
 	msg, err := proto.EncodeJSON(proto.TypeStart, proto.Start{
 		EpochNS:    s.startAt,
 		StartFrame: 0,
@@ -174,7 +201,7 @@ func (s *Server) StartSession() error {
 	}
 	s.broadcastLocked(msg)
 
-	go s.stream(stopCh)
+	go s.stream(stopCh, source)
 	return nil
 }
 
@@ -228,6 +255,7 @@ func (s *Server) Snapshot() Snapshot {
 	s.mu.Lock()
 	snap := Snapshot{
 		Running:     s.ln != nil && !s.closed,
+		NowNS:       s.cfg.Clock.Now(),
 		Addr:        s.cfg.Addr,
 		Started:     s.started,
 		SessionID:   s.sessionID,
@@ -290,6 +318,7 @@ func (s *Server) serveConn(conn net.Conn) {
 		out:   make(chan []byte, 512),
 		done:  make(chan struct{}),
 		since: time.Now(),
+		now:   s.cfg.Clock.Now,
 	}
 	s.peers[p] = struct{}{}
 	welcome := proto.Welcome{
@@ -318,7 +347,7 @@ func (s *Server) removePeer(p *peer) {
 	s.mu.Unlock()
 }
 
-func (s *Server) stream(stopCh chan struct{}) {
+func (s *Server) stream(stopCh chan struct{}, source Source) {
 	rate := s.cfg.SampleRate
 	channels := s.cfg.Channels
 	chunkFrames := int64(s.cfg.Chunk) * int64(rate) / int64(time.Second)
@@ -336,7 +365,7 @@ func (s *Server) stream(stopCh chan struct{}) {
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			if err := s.cfg.Source.Read(samples); err != nil {
+			if err := source.Read(samples); err != nil {
 				s.failStream(stopCh, err)
 				return
 			}
@@ -392,6 +421,7 @@ type peer struct {
 	done  chan struct{}
 	once  sync.Once
 	since time.Time
+	now   func() int64
 
 	writeMu sync.Mutex
 	mu      sync.Mutex
@@ -454,13 +484,13 @@ func (p *peer) readLoop() {
 			if err != nil {
 				continue
 			}
-			pong := proto.Pong{T0: ping.T0, T1: time.Now().UnixNano()}
+			pong := proto.Pong{T0: ping.T0, T1: p.now()}
 			// Answer pings on this goroutine, under the same write lock as
 			// audio, rather than behind the audio queue. T2 is taken after
 			// the lock is held, so queueing does not look like network
 			// latency.
 			p.writeMu.Lock()
-			pong.T2 = time.Now().UnixNano()
+			pong.T2 = p.now()
 			msg, encErr := proto.EncodeJSON(proto.TypePong, pong)
 			if encErr == nil {
 				_ = p.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))

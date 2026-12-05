@@ -25,6 +25,9 @@ func TestWriteRead(t *testing.T) {
 	if got := b.Stats().BufferedFrames; got != 10 {
 		t.Fatalf("buffered = %d, want 10", got)
 	}
+	if start, end := b.Range(); start != 0 || end != 10 {
+		t.Fatalf("range = [%d, %d), want [0, 10)", start, end)
+	}
 }
 
 func TestGapIsSilence(t *testing.T) {

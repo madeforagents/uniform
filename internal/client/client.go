@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"uniform/internal/clock"
 	"uniform/internal/clocksync"
 	"uniform/internal/jitter"
 	"uniform/internal/proto"
@@ -22,6 +23,9 @@ type Config struct {
 	Name string
 	// PingInterval is 200 ms by default.
 	PingInterval time.Duration
+	// Clock is the local monotonic clock used for ping timestamps. Wall
+	// time by default; the native engine's clock when it is available.
+	Clock clock.Clock
 }
 
 // Snapshot is a consistent view for the UI.
@@ -30,6 +34,7 @@ type Snapshot struct {
 	Name           string
 	Remote         string
 	Synced         bool
+	Samples        int
 	OffsetMS       float64
 	RTTMS          float64
 	Started        bool
@@ -81,6 +86,9 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = 200 * time.Millisecond
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = clock.Wall()
 	}
 
 	d := net.Dialer{Timeout: 5 * time.Second}
@@ -158,13 +166,39 @@ func (c *Client) Format() (rate, channels int) {
 	return c.rate, c.channels
 }
 
+// Now returns the local clock in nanoseconds.
+func (c *Client) Now() int64 { return c.cfg.Clock.Now() }
+
 // ServerTime converts a local time to the host clock when an offset has
 // been estimated. The session timeline is in host time, so the monitor and
-// the future native player must convert through this before mapping frames.
+// the native player convert through this before mapping frames.
 func (c *Client) ServerTime(clientNS int64) (int64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.syncer.ServerTime(clientNS)
+}
+
+// ClientTime converts a host time to the local clock when an offset has
+// been estimated.
+func (c *Client) ClientTime(serverNS int64) (int64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.syncer.ClientTime(serverNS)
+}
+
+// BufferRange returns the absolute frames the jitter buffer holds, if any.
+func (c *Client) BufferRange() (start, end int64, ok bool) {
+	c.mu.Lock()
+	buf := c.buf
+	c.mu.Unlock()
+	if buf == nil {
+		return 0, 0, false
+	}
+	start, end = buf.Range()
+	if end <= start {
+		return 0, 0, false
+	}
+	return start, end, true
 }
 
 // Snapshot returns the state the UI draws.
@@ -183,6 +217,7 @@ func (c *Client) Snapshot() Snapshot {
 	if !c.lastChunk.IsZero() {
 		snap.LastChunkAgeMS = float64(time.Since(c.lastChunk)) / float64(time.Millisecond)
 	}
+	snap.Samples = c.syncer.Len()
 	if offset, rtt, ok := c.syncer.Estimate(); ok {
 		snap.Synced = true
 		snap.OffsetMS = float64(offset) / float64(time.Millisecond)
@@ -219,7 +254,7 @@ func (c *Client) readLoop() {
 				continue
 			}
 			c.mu.Lock()
-			c.syncer.Add(pong.T0, pong.T1, pong.T2, time.Now().UnixNano())
+			c.syncer.Add(pong.T0, pong.T1, pong.T2, c.cfg.Clock.Now())
 			c.mu.Unlock()
 
 		case proto.TypeStart:
@@ -288,7 +323,7 @@ func (c *Client) sendPing() error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	_ = c.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	return proto.WriteJSON(c.conn, proto.TypePing, proto.Ping{T0: time.Now().UnixNano()})
+	return proto.WriteJSON(c.conn, proto.TypePing, proto.Ping{T0: c.cfg.Clock.Now()})
 }
 
 func (c *Client) shutdown(err error) {

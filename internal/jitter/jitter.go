@@ -189,3 +189,13 @@ func (b *Buffer) StartFrame() int64 {
 	defer b.mu.Unlock()
 	return b.start
 }
+
+// Range returns the absolute frame span held, [start, end), under one lock.
+func (b *Buffer) Range() (start, end int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.frames) == 0 || b.channels <= 0 {
+		return b.start, b.start
+	}
+	return b.start, b.start + int64(len(b.frames))/int64(b.channels)
+}

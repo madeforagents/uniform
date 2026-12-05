@@ -1,8 +1,9 @@
 // Uniform is a working title for a multi-device synchronized audio app.
-// This Windows build is a development harness: a real TCP transport, an
-// NTP-style clock exchange, a frame-indexed jitter buffer, and a tone
-// source, so the protocol and UI can be developed before the macOS/iOS
-// audio engines exist.
+// This build is a development harness: a real TCP transport, an NTP-style
+// clock exchange and a frame-indexed jitter buffer. On macOS a Swift native
+// module captures system audio and renders the stream with
+// AVAudioSourceNode on the host clock; elsewhere a tone source and MyGo's
+// audio monitor keep the protocol and UI testable.
 package main
 
 import (

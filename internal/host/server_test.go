@@ -47,6 +47,30 @@ func TestStartSessionWithoutClients(t *testing.T) {
 	}
 }
 
+func TestSetSourceOnlyBetweenSessions(t *testing.T) {
+	srv := newServer(t)
+	c, err := client.Dial(context.Background(), client.Config{Addr: srv.Addr(), Name: "source"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	waitFor(t, 3*time.Second, "sync", func() bool { return c.Snapshot().Synced })
+
+	if err := srv.SetSource(host.NewToneSource(48000, 2, 880)); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.StartSession(); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.SetSource(host.NewToneSource(48000, 2, 440)); err == nil {
+		t.Fatal("SetSource succeeded during a session")
+	}
+	srv.StopSession()
+	if err := srv.SetSource(host.NewToneSource(48000, 2, 440)); err != nil {
+		t.Fatalf("SetSource after the session: %v", err)
+	}
+}
+
 func TestLoopback(t *testing.T) {
 	srv := newServer(t)
 	c, err := client.Dial(context.Background(), client.Config{

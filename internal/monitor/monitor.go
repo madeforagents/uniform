@@ -5,7 +5,6 @@ package monitor
 
 import (
 	"sync"
-	"time"
 
 	"github.com/egoist/mygo/audio"
 
@@ -41,11 +40,12 @@ func New(c *client.Client) *Monitor {
 }
 
 // Start opens the output and plays.
-func (m *Monitor) Start() {
+func (m *Monitor) Start() error {
 	m.mu.Lock()
 	m.started = true
 	m.mu.Unlock()
 	m.player.SetVolume(0.15).Play()
+	return nil
 }
 
 // Pause stops consuming, keeping the player.
@@ -99,7 +99,7 @@ func (m *Monitor) Read(buf []float32) (int, error) {
 		return len(buf), nil
 	}
 
-	now := time.Now().UnixNano()
+	now := m.c.Now()
 	if hostNow, ok := m.c.ServerTime(now); ok {
 		now = hostNow
 	}

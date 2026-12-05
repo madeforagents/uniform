@@ -11,9 +11,21 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"uniform/internal/client"
+	"uniform/internal/clock"
+	"uniform/internal/engine"
 	"uniform/internal/host"
 	"uniform/internal/monitor"
+	"uniform/internal/nativeplayer"
 )
+
+// audioOutput is what the client can play through: the native
+// sample-accurate player, or MyGo's development monitor as a fallback.
+type audioOutput interface {
+	Start() error
+	Pause()
+	SetVolume(float64)
+	Close()
+}
 
 // App is the window's state. The server and client do the work; App only
 // wires them to the interface.
@@ -23,23 +35,40 @@ type App struct {
 	mu         sync.Mutex
 	srv        *host.Server
 	cli        *client.Client
-	mon        *monitor.Monitor
-	hostAddr   string
-	clientAddr string
-	hostErr    string
-	clientErr  string
-	connecting bool
-	monitorOn  bool
-	volume     float64
+	clk        clock.Clock
+	out        audioOutput
+	nativeOut  *nativeplayer.Player
+	outKind    string
+	captureSrc *host.CaptureSource
+
+	hostAddr         string
+	clientAddr       string
+	hostErr          string
+	clientErr        string
+	connecting       bool
+	monitorOn        bool
+	captureOn        bool
+	captureAvailable bool
+	volume           float64
 }
 
 func newApp() *App {
-	return &App{
+	clk := clock.Mono()
+	if c, err := engine.NewClock(); err == nil {
+		clk = clock.Func(c.Now)
+	}
+	a := &App{
 		hostAddr:   ":47832",
 		clientAddr: "127.0.0.1:47832",
+		clk:        clk,
 		monitorOn:  true,
 		volume:     0.15,
 	}
+	if c, err := engine.NewCapturer(); err == nil {
+		a.captureAvailable = true
+		_ = c.Close()
+	}
+	return a
 }
 
 func (a *App) view(c *ui.Context) {
@@ -51,7 +80,7 @@ func (a *App) view(c *ui.Context) {
 			ui.Text(c, "Uniform").FontSize(26).Bold()
 			ui.Text(c, "synchronized audio lab").FontSize(13).TextColor(t.TextMuted)
 		})
-		ui.Text(c, "Windows dev harness: real TCP, NTP-style clock sync, jitter buffer, and a fake tone source. The sample-accurate engine is the next step.").
+		ui.Text(c, "Real TCP, NTP-style clock sync and a jitter buffer. On Apple platforms playback runs through AVAudioSourceNode on the host clock; elsewhere MyGo's development monitor is used.").
 			FontSize(12).TextColor(t.TextMuted)
 
 		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Stretch).Children(func() {
@@ -59,7 +88,7 @@ func (a *App) view(c *ui.Context) {
 			a.clientCard(c, s)
 		})
 
-		ui.Text(c, "For another machine: set the client address to this PC's LAN IP :47832 and allow Uniform through Windows Firewall.").
+		ui.Text(c, "For another Mac: use this Mac's LAN IP :47832 as the client address and allow incoming connections when macOS asks.").
 			FontSize(12).TextColor(t.TextMuted)
 	})
 }
@@ -78,8 +107,22 @@ func (a *App) hostCard(c *ui.Context, s viewState) {
 			}
 		})
 
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			on := s.captureOn
+			if ui.Switch(c.Key("capture-system"), &on).Changed() && !s.host.Started {
+				a.setCaptureOn(on)
+			}
+			ui.Text(c, "Capture system audio").FontSize(12)
+			if !s.captureAvailable {
+				ui.Text(c, "· native module not built").FontSize(11).TextColor(t.TextMuted)
+			}
+		})
+		if s.captureOn && s.captureAvailable {
+			ui.Text(c, "System output is muted on this Mac while a session runs.").FontSize(11).TextColor(t.TextMuted)
+		}
 		stat(c, "State", hostState(s))
 		stat(c, "Address", s.host.Addr)
+		stat(c, "Source", sourceState(s))
 		stat(c, "Clients", fmt.Sprintf("%d", len(s.host.Clients)))
 		for _, p := range s.host.Clients {
 			ui.Textf(c, "• %s  %s  %d pings", p.Name, p.Remote, p.Pings).FontSize(12)
@@ -102,7 +145,7 @@ func (a *App) hostCard(c *ui.Context, s viewState) {
 		})
 
 		if s.host.Started {
-			until := time.Duration(s.host.StartAtNS - time.Now().UnixNano())
+			until := time.Duration(s.host.StartAtNS - s.host.NowNS)
 			if until < 0 {
 				until = 0
 			}
@@ -162,6 +205,11 @@ func (a *App) clientCard(c *ui.Context, s viewState) {
 		}
 
 		ui.Divider(c)
+		stat(c, "Output", outState(s))
+		if s.nativeOut && s.client.Started {
+			stat(c, "Output buffer", fmt.Sprintf("%.1f ms", float64(s.playerStats.BufferedFrames)*1000/48000))
+			stat(c, "Output underruns", fmt.Sprintf("%d", s.playerStats.Underruns))
+		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			on := s.monitorOn
 			if ui.Switch(c.Key("monitor"), &on).Changed() {
@@ -213,6 +261,26 @@ func hostState(s viewState) string {
 	}
 }
 
+func outState(s viewState) string {
+	if s.outKind == "" {
+		return "not open"
+	}
+	return s.outKind
+}
+
+func sourceState(s viewState) string {
+	if s.host.Started && s.captureActive {
+		return "system audio (muted locally)"
+	}
+	if s.host.Started {
+		return "440 Hz test tone"
+	}
+	if s.captureOn {
+		return "system audio on next session"
+	}
+	return "440 Hz test tone"
+}
+
 // --- actions ---------------------------------------------------------------
 
 func (a *App) startHost() {
@@ -224,6 +292,8 @@ func (a *App) startHost() {
 	addr := a.hostAddr
 	a.mu.Unlock()
 
+	// Capture starts with the session, not with the listener: a process tap
+	// mutes the Mac's own output while it runs.
 	srv := host.New(host.Config{
 		Addr:       addr,
 		Name:       "uniform-host",
@@ -232,6 +302,7 @@ func (a *App) startHost() {
 		Chunk:      20 * time.Millisecond,
 		Prebuffer:  2 * time.Second,
 		Source:     host.NewToneSource(48000, 2, 440),
+		Clock:      a.clk,
 	})
 	if err := srv.Start(); err != nil {
 		a.mu.Lock()
@@ -252,14 +323,21 @@ func (a *App) stopHost() {
 	a.mu.Lock()
 	srv := a.srv
 	a.srv = nil
+	capture := a.captureSrc
+	a.captureSrc = nil
 	cli := a.cli
 	a.cli = nil
-	mon := a.mon
-	a.mon = nil
+	out := a.out
+	a.out = nil
+	a.nativeOut = nil
+	a.outKind = ""
 	a.mu.Unlock()
 
-	if mon != nil {
-		go mon.Close()
+	if capture != nil {
+		go capture.Close()
+	}
+	if out != nil {
+		go out.Close()
 	}
 	if cli != nil {
 		go cli.Close()
@@ -273,13 +351,46 @@ func (a *App) stopHost() {
 func (a *App) startSession() {
 	a.mu.Lock()
 	srv := a.srv
+	captureOn := a.captureOn && a.captureAvailable
+	stale := a.captureSrc
+	a.captureSrc = nil
 	a.mu.Unlock()
+	if stale != nil {
+		go stale.Close()
+	}
 	if srv == nil {
 		return
 	}
+
+	var capture *host.CaptureSource
+	if captureOn {
+		c, err := engine.NewCapturer()
+		if err != nil {
+			a.mu.Lock()
+			a.hostErr = "system audio capture: " + err.Error()
+			a.mu.Unlock()
+		} else {
+			capture = host.NewCaptureSource(c)
+			if err := srv.SetSource(capture); err != nil {
+				_ = capture.Close()
+				capture = nil
+			}
+		}
+	}
+
 	if err := srv.StartSession(); err != nil {
+		if capture != nil {
+			_ = capture.Close()
+			_ = srv.SetSource(host.NewToneSource(48000, 2, 440))
+			capture = nil
+		}
 		a.mu.Lock()
 		a.hostErr = err.Error()
+		a.mu.Unlock()
+	} else {
+		a.mu.Lock()
+		a.captureSrc = capture
+		a.hostErr = ""
 		a.mu.Unlock()
 	}
 	a.invalidate()
@@ -288,9 +399,15 @@ func (a *App) startSession() {
 func (a *App) stopSession() {
 	a.mu.Lock()
 	srv := a.srv
+	capture := a.captureSrc
+	a.captureSrc = nil
 	a.mu.Unlock()
 	if srv != nil {
 		srv.StopSession()
+		_ = srv.SetSource(host.NewToneSource(48000, 2, 440))
+	}
+	if capture != nil {
+		go capture.Close()
 	}
 	a.invalidate()
 }
@@ -314,7 +431,7 @@ func (a *App) connectClient() {
 		if name == "" {
 			name = "windows-dev"
 		}
-		cli, err := client.Dial(ctx, client.Config{Addr: addr, Name: name})
+		cli, err := client.Dial(ctx, client.Config{Addr: addr, Name: name, Clock: a.clk})
 
 		a.mu.Lock()
 		a.connecting = false
@@ -335,13 +452,15 @@ func (a *App) connectClient() {
 func (a *App) disconnectClient() {
 	a.mu.Lock()
 	cli := a.cli
-	mon := a.mon
+	out := a.out
 	a.cli = nil
-	a.mon = nil
+	a.out = nil
+	a.nativeOut = nil
+	a.outKind = ""
 	a.mu.Unlock()
 
-	if mon != nil {
-		go mon.Close()
+	if out != nil {
+		go out.Close()
 	}
 	if cli != nil {
 		go cli.Close()
@@ -352,22 +471,47 @@ func (a *App) disconnectClient() {
 func (a *App) applyMonitor() {
 	a.mu.Lock()
 	cli := a.cli
-	mon := a.mon
+	out := a.out
+	native := a.nativeOut
 	on := a.monitorOn
 	vol := a.volume
-	if on && cli != nil && mon == nil {
-		mon = monitor.New(cli)
-		a.mon = mon
+	if cli != nil && out == nil {
+		if np, err := nativeplayer.New(cli); err == nil {
+			// Start the engine even while muted: the render timeline must
+			// keep moving with the session, or resuming would land on
+			// frames that have already been dropped.
+			if err := np.Start(); err == nil {
+				native = np
+				out = np
+				a.nativeOut = np
+				a.outKind = "native · AVAudioSourceNode"
+			} else {
+				np.Close()
+			}
+		}
+		if out == nil {
+			out = monitor.New(cli)
+			a.outKind = "mygo · development monitor"
+		}
+		a.out = out
 	}
 	a.mu.Unlock()
-	if mon == nil {
+	if out == nil {
 		return
 	}
-	mon.SetVolume(vol)
+	if native != nil {
+		if on {
+			native.SetVolume(vol)
+		} else {
+			native.SetVolume(0)
+		}
+		return
+	}
+	out.SetVolume(vol)
 	if on {
-		mon.Start()
+		_ = out.Start()
 	} else {
-		mon.Pause()
+		out.Pause()
 	}
 }
 
@@ -376,6 +520,19 @@ func (a *App) setMonitorOn(on bool) {
 	a.monitorOn = on
 	a.mu.Unlock()
 	a.applyMonitor()
+	a.invalidate()
+}
+
+func (a *App) setCaptureOn(on bool) {
+	a.mu.Lock()
+	if a.srv != nil {
+		if a.srv.Snapshot().Started {
+			a.mu.Unlock()
+			return
+		}
+	}
+	a.captureOn = on
+	a.mu.Unlock()
 	a.invalidate()
 }
 
@@ -388,26 +545,39 @@ func (a *App) setVolume(v float64) {
 	}
 	a.mu.Lock()
 	a.volume = v
-	mon := a.mon
+	out := a.out
+	native := a.nativeOut
+	on := a.monitorOn
 	a.mu.Unlock()
-	if mon != nil {
-		mon.SetVolume(v)
+	if out == nil {
+		return
 	}
+	if native != nil && !on {
+		out.SetVolume(0)
+		return
+	}
+	out.SetVolume(v)
 }
 
 // --- snapshots -------------------------------------------------------------
 
 type viewState struct {
-	host            host.Snapshot
-	client          client.Snapshot
-	hostRunning     bool
-	clientActive    bool
-	clientConnected bool
-	connecting      bool
-	monitorOn       bool
-	volume          float64
-	hostErr         string
-	clientErr       string
+	host             host.Snapshot
+	client           client.Snapshot
+	hostRunning      bool
+	clientActive     bool
+	clientConnected  bool
+	connecting       bool
+	monitorOn        bool
+	captureOn        bool
+	captureActive    bool
+	captureAvailable bool
+	volume           float64
+	hostErr          string
+	clientErr        string
+	outKind          string
+	nativeOut        bool
+	playerStats      engine.PlayerStats
 }
 
 func (a *App) snapshot() viewState {
@@ -415,14 +585,20 @@ func (a *App) snapshot() viewState {
 	srv := a.srv
 	cli := a.cli
 	st := viewState{
-		hostRunning:  srv != nil,
-		clientActive: cli != nil,
-		connecting:   a.connecting,
-		monitorOn:    a.monitorOn,
-		volume:       a.volume,
-		hostErr:      a.hostErr,
-		clientErr:    a.clientErr,
+		hostRunning:      srv != nil,
+		clientActive:     cli != nil,
+		connecting:       a.connecting,
+		monitorOn:        a.monitorOn,
+		captureOn:        a.captureOn,
+		captureActive:    a.captureSrc != nil,
+		captureAvailable: a.captureAvailable,
+		volume:           a.volume,
+		hostErr:          a.hostErr,
+		clientErr:        a.clientErr,
+		outKind:          a.outKind,
+		nativeOut:        a.nativeOut != nil,
 	}
+	native := a.nativeOut
 	a.mu.Unlock()
 
 	if srv != nil {
@@ -432,6 +608,9 @@ func (a *App) snapshot() viewState {
 	if cli != nil {
 		st.client = cli.Snapshot()
 		st.clientConnected = st.client.Connected
+	}
+	if native != nil {
+		st.playerStats = native.Stats()
 	}
 	return st
 }
@@ -449,14 +628,21 @@ func (a *App) close() {
 	a.mu.Lock()
 	srv := a.srv
 	cli := a.cli
-	mon := a.mon
+	capture := a.captureSrc
+	out := a.out
 	a.srv = nil
 	a.cli = nil
-	a.mon = nil
+	a.captureSrc = nil
+	a.out = nil
+	a.nativeOut = nil
+	a.outKind = ""
 	a.mu.Unlock()
 
-	if mon != nil {
-		mon.Close()
+	if capture != nil {
+		capture.Close()
+	}
+	if out != nil {
+		out.Close()
 	}
 	if cli != nil {
 		cli.Close()
