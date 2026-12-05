@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Engine",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v13), .iOS(.v17)],
     products: [.library(name: "Engine", type: .dynamic, targets: ["Engine"])],
     dependencies: [],
     targets: [

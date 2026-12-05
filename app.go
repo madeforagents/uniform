@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -57,9 +58,14 @@ func newApp() *App {
 	if c, err := engine.NewClock(); err == nil {
 		clk = clock.Func(c.Now)
 	}
+	clientAddr := "127.0.0.1:47832"
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		// A phone is not the host: leave this for the Mac's LAN address.
+		clientAddr = ""
+	}
 	a := &App{
 		hostAddr:   ":47832",
-		clientAddr: "127.0.0.1:47832",
+		clientAddr: clientAddr,
 		clk:        clk,
 		monitorOn:  true,
 		volume:     0.15,
@@ -83,19 +89,26 @@ func (a *App) view(c *ui.Context) {
 		ui.Text(c, "Real TCP, NTP-style clock sync and a jitter buffer. On Apple platforms playback runs through AVAudioSourceNode on the host clock; elsewhere MyGo's development monitor is used.").
 			FontSize(12).TextColor(t.TextMuted)
 
-		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Stretch).Children(func() {
-			a.hostCard(c, s)
-			a.clientCard(c, s)
-		})
+		if s.stacked {
+			ui.Column(c).FillWidth().Gap(14).Children(func() {
+				a.hostCard(c, s)
+				a.clientCard(c, s)
+			})
+		} else {
+			ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Stretch).Children(func() {
+				a.hostCard(c, s)
+				a.clientCard(c, s)
+			})
+		}
 
-		ui.Text(c, "For another Mac: use this Mac's LAN IP :47832 as the client address and allow incoming connections when macOS asks.").
+		ui.Text(c, "For another device: set the client address to the host's LAN IP :47832, and allow incoming connections and local network access when the system asks.").
 			FontSize(12).TextColor(t.TextMuted)
 	})
 }
 
 func (a *App) hostCard(c *ui.Context, s viewState) {
 	t := c.Theme()
-	card(c, "Host", func() {
+	card(c, "Host", !s.stacked, func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c.Key("host-addr"), &a.hostAddr).Placeholder(":47832").Grow(1)
 			if s.hostRunning {
@@ -107,18 +120,20 @@ func (a *App) hostCard(c *ui.Context, s viewState) {
 			}
 		})
 
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			on := s.captureOn
-			if ui.Switch(c.Key("capture-system"), &on).Changed() && !s.host.Started {
-				a.setCaptureOn(on)
+		if runtime.GOOS == "darwin" {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				on := s.captureOn
+				if ui.Switch(c.Key("capture-system"), &on).Changed() && !s.host.Started {
+					a.setCaptureOn(on)
+				}
+				ui.Text(c, "Capture system audio").FontSize(12)
+				if !s.captureAvailable {
+					ui.Text(c, "· native module not built").FontSize(11).TextColor(t.TextMuted)
+				}
+			})
+			if s.captureOn && s.captureAvailable {
+				ui.Text(c, "System output is muted on this Mac while a session runs.").FontSize(11).TextColor(t.TextMuted)
 			}
-			ui.Text(c, "Capture system audio").FontSize(12)
-			if !s.captureAvailable {
-				ui.Text(c, "· native module not built").FontSize(11).TextColor(t.TextMuted)
-			}
-		})
-		if s.captureOn && s.captureAvailable {
-			ui.Text(c, "System output is muted on this Mac while a session runs.").FontSize(11).TextColor(t.TextMuted)
 		}
 		stat(c, "State", hostState(s))
 		stat(c, "Address", s.host.Addr)
@@ -162,9 +177,9 @@ func (a *App) hostCard(c *ui.Context, s viewState) {
 
 func (a *App) clientCard(c *ui.Context, s viewState) {
 	t := c.Theme()
-	card(c, "Client", func() {
+	card(c, "Client", !s.stacked, func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("client-addr"), &a.clientAddr).Placeholder("127.0.0.1:47832").Grow(1)
+			ui.TextInput(c.Key("client-addr"), &a.clientAddr).Placeholder("host LAN IP:47832").Grow(1)
 			switch {
 			case s.clientActive:
 				if ui.Button(c.Key("client-stop"), "Disconnect").Clicked() {
@@ -209,6 +224,20 @@ func (a *App) clientCard(c *ui.Context, s viewState) {
 		if s.nativeOut && s.client.Started {
 			stat(c, "Output buffer", fmt.Sprintf("%.1f ms", float64(s.playerStats.BufferedFrames)*1000/48000))
 			stat(c, "Output underruns", fmt.Sprintf("%d", s.playerStats.Underruns))
+			if s.playerStats.OutputName != "" {
+				route := s.playerStats.OutputName
+				if s.playerStats.OutputType != "" {
+					route += " · " + s.playerStats.OutputType
+				}
+				stat(c, "Route", route)
+				if s.playerStats.OutputLatencyMS > 0 {
+					stat(c, "Output latency", fmt.Sprintf("%.1f ms", s.playerStats.OutputLatencyMS))
+				}
+				if s.playerStats.Bluetooth {
+					ui.Text(c, "Bluetooth output adds latency that the other devices cannot compensate for; use a wired or built-in output to judge sync.").
+						FontSize(11).TextColor(t.Warning)
+				}
+			}
 		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			on := s.monitorOn
@@ -231,15 +260,19 @@ func (a *App) clientCard(c *ui.Context, s viewState) {
 	})
 }
 
-func card(c *ui.Context, title string, body func()) {
+func card(c *ui.Context, title string, grow bool, body func()) {
 	t := c.Theme()
-	ui.Column(c).Padding(16).Gap(10).Radius(12).
-		Background(t.Surface).Border(1, t.Border).
-		Grow(1).Basis(0).
-		Children(func() {
-			ui.Text(c, title).FontSize(16).Bold()
-			body()
-		})
+	column := ui.Column(c).Padding(16).Gap(10).Radius(12).
+		Background(t.Surface).Border(1, t.Border)
+	if grow {
+		column.Grow(1).Basis(0)
+	} else {
+		column.FillWidth()
+	}
+	column.Children(func() {
+		ui.Text(c, title).FontSize(16).Bold()
+		body()
+	})
 }
 
 func stat(c *ui.Context, label, value string) {
@@ -501,6 +534,9 @@ func (a *App) applyMonitor() {
 	}
 	if native != nil {
 		if on {
+			// Start is idempotent; after a phone call interruption it is
+			// what brings the engine back.
+			_ = native.Start()
 			native.SetVolume(vol)
 		} else {
 			native.SetVolume(0)
@@ -568,6 +604,7 @@ type viewState struct {
 	clientActive     bool
 	clientConnected  bool
 	connecting       bool
+	stacked          bool
 	monitorOn        bool
 	captureOn        bool
 	captureActive    bool
@@ -599,8 +636,13 @@ func (a *App) snapshot() viewState {
 		nativeOut:        a.nativeOut != nil,
 	}
 	native := a.nativeOut
+	win := a.win
 	a.mu.Unlock()
 
+	if win != nil {
+		width, _ := win.Size()
+		st.stacked = width < 760
+	}
 	if srv != nil {
 		st.host = srv.Snapshot()
 		st.hostRunning = st.host.Running

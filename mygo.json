@@ -13,6 +13,7 @@
     }
   },
   "ios": {
+    "minimumSystemVersion": "17.0",
     "backgroundModes": ["audio"],
     "infoPlist": {
       "NSLocalNetworkUsageDescription": "Uniform finds the host on your local network to receive synchronized audio.",

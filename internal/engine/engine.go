@@ -83,6 +83,9 @@ type Player interface {
 	Pause()
 	// SetVolume sets the output gain, from 0 to 1.
 	SetVolume(volume float64)
+	// Playhead returns the frame the timeline says should play now. It is
+	// cheap enough to poll; Stats may query the audio route.
+	Playhead() int64
 	// Stats returns counters for the UI.
 	Stats() PlayerStats
 }
@@ -95,6 +98,17 @@ type PlayerStats struct {
 	Underruns      int64
 	LateFrames     int64
 	DroppedFrames  int64
+	// PlayheadFrame is the frame the timeline says should play now. It lets
+	// the pump resynchronize after an interruption.
+	PlayheadFrame int64
+	// OutputName, OutputType and OutputLatencyMS describe the current audio
+	// route on iOS; they are empty on macOS.
+	OutputName      string
+	OutputType      string
+	OutputLatencyMS float64
+	// Bluetooth reports a Bluetooth output, which adds latency the other
+	// devices cannot compensate for.
+	Bluetooth bool
 }
 
 // Capturer taps the system's audio output. The implementation excludes

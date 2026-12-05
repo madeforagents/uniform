@@ -20,7 +20,12 @@ func TestPlaybackPipeline(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	clk := clock.Func(c.Now)
+	// Pretend the host booted three seconds before this client, so the
+	// host↔client clock conversion in the player is real. The player reads
+	// the machine's raw clock, which is the client clock.
+	const bootSkew = int64(3 * time.Second)
+	hostClock := clock.Func(func() int64 { return c.Now() + bootSkew })
+	clientClock := clock.Func(c.Now)
 
 	srv := host.New(host.Config{
 		Addr:       "127.0.0.1:0",
@@ -28,7 +33,7 @@ func TestPlaybackPipeline(t *testing.T) {
 		Prebuffer:  600 * time.Millisecond,
 		SampleRate: 48000,
 		Channels:   2,
-		Clock:      clk,
+		Clock:      hostClock,
 	})
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
@@ -38,7 +43,7 @@ func TestPlaybackPipeline(t *testing.T) {
 	cli, err := client.Dial(context.Background(), client.Config{
 		Addr:  srv.Addr(),
 		Name:  "native-player-test",
-		Clock: clk,
+		Clock: clientClock,
 	})
 	if err != nil {
 		t.Fatal(err)

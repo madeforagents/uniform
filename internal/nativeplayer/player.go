@@ -163,6 +163,13 @@ func (p *Player) pump() {
 			p.p.SetTimeline(localEpoch, sessionStart)
 		}
 
+		// After an interruption the timeline keeps moving while rendering is
+		// stopped. Jump to the frame that should play now instead of trying
+		// to catch up through audio that is already in the past.
+		if playhead := p.p.Playhead(); playhead > lastPushed {
+			lastPushed = playhead
+		}
+
 		start, end, ok := p.c.BufferRange()
 		if !ok {
 			continue

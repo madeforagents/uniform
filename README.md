@@ -1,16 +1,18 @@
 # Uniform
 
-多设备同步音频的实验项目。协议、时钟同步、抖动缓冲和 UI 用 Go + mygo 写一套；macOS 上的系统音频捕获和 sample-accurate 播放由 Swift native module 实现。
+多设备同步音频的实验项目。协议、时钟同步、抖动缓冲和 UI 用 Go + mygo 写一套；macOS 上的系统音频捕获和 Apple 平台上的 sample-accurate 播放由 Swift native module 实现。
 
 ## 现在能跑什么
 
-- mygo 原生 UI（macOS / Windows 共用一套 Go 代码）
+- mygo 原生 UI（macOS / Windows / iPhone / iPad 共用一套 Go 代码，窄屏自动改成上下布局）
 - TCP 主机 + 客户端
 - 基于单调 host clock 的 NTP 风格四时间戳同步
 - 按绝对帧号索引的 jitter buffer（缺帧补静音、迟到丢弃）
 - macOS：CoreAudio process tap 捕获系统音频（48 kHz stereo），`AVAudioSourceNode` 按音频设备的播放时间戳映射 host 时间并渲染
-- macOS 未构建 native module 时，回退到 440 Hz 测试音和 mygo `audio` 开发监视器
-- 测试覆盖：协议、时钟估计、抖动缓冲、真实 TCP 回环、native 播放/捕获链路
+- iOS：`AVAudioSourceNode` 客户端播放，`AVAudioSession` 后台音频、来电中断后恢复、输出路由与蓝牙延迟提示
+- iOS 不能捕获其他 App 的系统音频，所以 iOS 只作为客户端；host 仍用 macOS
+- 未构建 native module 时，回退到 440 Hz 测试音和 mygo `audio` 开发监视器
+- 测试覆盖：协议、时钟估计、抖动缓冲、真实 TCP 回环、跨设备时钟偏移、native 播放/捕获链路
 
 ## 运行
 
@@ -39,6 +41,23 @@ go run .
 
 两台 Mac 之间测试时，主机填 `:47832`，另一台客户端填主机的局域网 IP。macOS 第一次会询问是否允许接受传入连接。
 
+### iOS
+
+```sh
+# 模拟器：构建、安装、启动
+mygo build -platform ios/simulator
+xcrun simctl boot "iPhone 17 Pro" 2>/dev/null || true
+xcrun simctl install booted build/ios-simulator/Uniform.app
+xcrun simctl launch booted dev.uniform.app
+
+# 开发时也可以直接
+mygo dev -platform ios -device "iPhone 17 Pro"
+```
+
+iOS 上客户端地址填 Mac 主机的局域网 IP；第一次连接时系统会询问本地网络权限。真机需要 `mygo.json` 里的 `ios.team`、Xcode 里的开发团队/描述文件，并打开 Developer Mode。
+
+锁屏/后台播放靠 `UIBackgroundModes: audio` 和 `AVAudioSession` 的 `.playback` category。来电等中断结束后，如果系统允许，播放会从当前 host 时间线恢复，不会去追赶中断期间已经过期的帧。
+
 ## 测试
 
 ```sh
@@ -56,6 +75,14 @@ go vet ./...
 UNIFORM_AUDIO_TEST=1 go test ./... -v
 ```
 
+iOS 不能跑 `go test`，所以 App 里有一个环境变量触发的自检：自己起 host、连自己、开 session，检查 native player 是否在渲染、underrun 和音频路由。把 App 切到后台后它还会继续记录 render frame，用来验证后台音频：
+
+```sh
+xcrun simctl terminate booted dev.uniform.app 2>/dev/null || true
+SIMCTL_CHILD_UNIFORM_SELFTEST=1 xcrun simctl launch --console booted dev.uniform.app
+# 看到 UNIFORM SELFTEST OK 后 Ctrl-C；期间可以打开别的 App 测试后台播放
+```
+
 ## 结构
 
 ```
@@ -66,25 +93,27 @@ internal/jitter/       按帧号索引的抖动缓冲
 internal/timeline/     host 时间 ↔ 音频帧
 internal/host/         TCP 主机、会话、音源、系统音频 CaptureSource
 internal/client/       TCP 客户端、时钟、接收缓冲
-internal/engine/       Swift native module：Clock / Capturer / Player
+internal/engine/       Swift native module：Clock / Capturer（macOS）/ Player（macOS + iOS）
 internal/nativeplayer/ 把 client 的 jitter buffer 喂给 AVAudioSourceNode
-internal/monitor/      mygo `audio` 开发监视器（非 macOS 回退）
+internal/monitor/      mygo `audio` 开发监视器（native module 不可用时回退）
 app.go                 mygo UI
+selftest.go            iOS App 内的端到端自检（UNIFORM_SELFTEST=1）
 ```
 
 `internal/engine` 是 mygo native module：`engine.go` 声明 Go 接口，`swift/` 是 Swift 实现，`engine_native.go` 和 `engine.mygo.swift` 由 mygo 生成，不要手改。
 
 ## 时钟和同步
 
-所有网络时间戳、时间线和 native 渲染都使用各机器自己的**单调时钟**，单位纳秒。macOS 上通过 `mach_absolute_time`（换算成纳秒）与 `AVAudioSourceNode` 的 render timestamp 直接对齐；clock sync 只估计两台机器时钟之间的 offset，因此绝对原点不重要。
+所有网络时间戳、时间线和 native 渲染都使用各机器自己的**单调时钟**，单位纳秒。macOS/iOS 上通过 `mach_absolute_time`（换算成纳秒）与 `AVAudioSourceNode` 的 render timestamp 直接对齐；clock sync 只估计两台机器时钟之间的 offset，因此绝对原点不重要。Go 测试里会让 host 和 client 使用相差数秒的时钟原点，验证这条转换链。
 
 播放路径不在音频回调里调用 Go：Go 提前把 PCM 推进 native ring，Swift render callback 用设备给出的播放 host time 计算当前帧号，再从 ring 取帧。缺帧输出静音并记 underrun。
 
 ## 已知限制 / 下一步
 
-1. iOS：接 `AVAudioSession`、锁屏后台、本地网络权限和蓝牙输出延迟。
+1. iOS 还需要真机验证锁屏、本地网络权限弹窗、蓝牙/AirPlay 输出和真实来电中断；模拟器上的后台自检已通过。
 2. 用麦克风录制多设备声音，互相关测偏移；先验证两台设备 < 10 ms，再扩展三台。
 3. capture 尚未处理默认输出设备切换和 tap 重启；非 48 kHz 输出设备会直接报错，而不是重采样。
 4. native ring 目前用锁保护（开发够用）；下一步改成 lock-free SPSC，减少音频线程阻塞风险。
 5. Windows 端仍是开发监视器；如果以后也要当主机，需要接 WASAPI loopback。
 6. 跨设备时钟漂移还没有做长期校正，当前依赖 host 和 client 的单调时钟本身足够接近。
+7. iOS 只实现了音频播放；控制中心/锁屏的 Now Playing 信息和远程控制还没接。

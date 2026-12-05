@@ -1,6 +1,9 @@
 import AVFoundation
-import CoreAudio
+import CoreAudioTypes
 import Foundation
+#if os(macOS)
+import CoreAudio
+#endif
 
 // The implementation of package engine on Apple's platforms.
 
@@ -64,6 +67,9 @@ final class NativePlayer: Player, @unchecked Sendable {
     private var closed = false
     private var engine: AVAudioEngine?
     private var source: AVAudioSourceNode?
+
+    private var observers: [NSObjectProtocol] = []
+    private var resumeAfterInterruption = false
 
     func configure(rate: Int, channels: Int, capacityMS: Int) throws {
         guard rate > 0, channels > 0 else { throw EngineError.notConfigured }
@@ -212,6 +218,10 @@ final class NativePlayer: Player, @unchecked Sendable {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: AVAudioChannelCount(channels)) else {
             throw EngineError.notConfigured
         }
+        #if os(iOS)
+        try activateSession(rate: rate)
+        installObservers()
+        #endif
         let audioEngine: AVAudioEngine
         if let existing {
             audioEngine = existing
@@ -269,18 +279,47 @@ final class NativePlayer: Player, @unchecked Sendable {
         lock.unlock()
     }
 
-    func stats() -> PlayerStats {
+    func playhead() -> Int64 {
         lock.lock()
         defer { lock.unlock() }
+        guard hasTimeline else { return startFrame }
+        return max(startFrame, frame(atHostNS: Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))))
+    }
+
+    func stats() -> PlayerStats {
+        lock.lock()
         let buffered = max(0, writeEnd - lastRender)
-        return PlayerStats(
+        var playhead = startFrame
+        if hasTimeline {
+            playhead = max(startFrame, frame(atHostNS: Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))))
+        }
+        let stats = PlayerStats(
             playing: playing,
             renderFrame: lastRender,
             bufferedFrames: buffered,
             underruns: underruns,
             lateFrames: lateFrames,
-            droppedFrames: droppedFrames
+            droppedFrames: droppedFrames,
+            playheadFrame: playhead,
+            outputName: "",
+            outputType: "",
+            outputLatencyMS: 0,
+            bluetooth: false
         )
+        lock.unlock()
+
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        if let output = session.currentRoute.outputs.first {
+            var result = stats
+            result.outputName = output.portName
+            result.outputType = Self.routeName(output.portType)
+            result.bluetooth = Self.isBluetooth(output.portType)
+            result.outputLatencyMS = (session.outputLatency + session.ioBufferDuration) * 1000
+            return result
+        }
+        #endif
+        return stats
     }
 
     func close() throws {
@@ -291,13 +330,22 @@ final class NativePlayer: Player, @unchecked Sendable {
         }
         closed = true
         playing = false
+        resumeAfterInterruption = false
         let freed = storage
         storage = nil
         let engine = stopEngineLocked()
+        let observers = self.observers
+        self.observers = []
         lock.unlock()
 
         engine?.stop()
         freed?.deallocate()
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
     }
 
     // stopEngineLocked detaches the graph and returns the engine to stop
@@ -349,8 +397,7 @@ final class NativePlayer: Player, @unchecked Sendable {
             isSilence.pointee = true
             return noErr
         }
-        let elapsed = Double(hostNS - epochNS) / 1_000_000_000
-        let frame = startFrame + Int64((elapsed * Double(rate)).rounded(.down))
+        let frame = self.frame(atHostNS: hostNS)
         lastRender = frame
 
         var channelOffset = 0
@@ -385,6 +432,11 @@ final class NativePlayer: Player, @unchecked Sendable {
         return noErr
     }
 
+    private func frame(atHostNS hostNS: Int64) -> Int64 {
+        let elapsed = Double(hostNS - epochNS) / 1_000_000_000
+        return startFrame + Int64((elapsed * Double(rate)).rounded(.down))
+    }
+
     // hostTime reads the playback timestamp of the first sample in the
     // buffer, in the clock's nanoseconds, falling back to now when the
     // device gives none.
@@ -404,6 +456,86 @@ final class NativePlayer: Player, @unchecked Sendable {
             }
         }
     }
+
+    #if os(iOS)
+    // activateSession makes playback survive the lock screen and the
+    // silent switch, and lets the system route it to Bluetooth or AirPlay.
+    private func activateSession(rate: Int) throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default, options: [])
+        try session.setPreferredSampleRate(Double(rate))
+        try? session.setPreferredIOBufferDuration(0.010)
+        try session.setActive(true)
+    }
+
+    private func installObservers() {
+        lock.lock()
+        let needed = observers.isEmpty
+        lock.unlock()
+        guard needed else { return }
+
+        let center = NotificationCenter.default
+        var tokens: [NSObjectProtocol] = []
+        tokens.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] note in
+            self?.interruption(note)
+        })
+        lock.lock()
+        observers.append(contentsOf: tokens)
+        lock.unlock()
+    }
+
+    private func interruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+
+        lock.lock()
+        let engine = self.engine
+        switch type {
+        case .began:
+            resumeAfterInterruption = playing || (engine?.isRunning ?? false)
+            playing = false
+            lock.unlock()
+            engine?.pause()
+        case .ended:
+            let rawOption = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: rawOption)
+            let resume = resumeAfterInterruption && options.contains(.shouldResume) && !closed
+            resumeAfterInterruption = false
+            lock.unlock()
+            if resume {
+                try? start()
+            }
+        @unknown default:
+            lock.unlock()
+        }
+    }
+
+    private static func routeName(_ port: AVAudioSession.Port) -> String {
+        switch port {
+        case .builtInSpeaker: return "Speaker"
+        case .builtInReceiver: return "Receiver"
+        case .headphones: return "Headphones"
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE: return "Bluetooth"
+        case .airPlay: return "AirPlay"
+        case .usbAudio: return "USB"
+        case .carAudio: return "Car audio"
+        case .lineOut: return "Line out"
+        default: return port.rawValue
+        }
+    }
+
+    private static func isBluetooth(_ port: AVAudioSession.Port) -> Bool {
+        switch port {
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE: return true
+        default: return false
+        }
+    }
+    #endif
 }
 
 // MARK: - Capture
@@ -412,12 +544,15 @@ final class NativePlayer: Player, @unchecked Sendable {
 // is exposed through a private aggregate device; an IOProc converts its
 // float32 frames to the 48 kHz stereo int16 the wire format uses.
 func makeCapturer() throws -> any Capturer {
+    #if os(macOS)
     if #available(macOS 14.2, *) {
         return NativeCapturer()
     }
+    #endif
     throw NativeError.unsupported
 }
 
+#if os(macOS)
 final class NativeCapturer: Capturer, @unchecked Sendable {
     private let lock = NSLock()
     private var tapID: AudioObjectID = 0
@@ -708,3 +843,4 @@ final class NativeCapturer: Capturer, @unchecked Sendable {
         )
     }
 }
+#endif

@@ -8,6 +8,7 @@ package main
 
 import (
 	"log"
+	"os"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -24,6 +25,9 @@ func main() {
 			Content: ui.View(a.view),
 		})
 		go a.tick()
+		if os.Getenv("UNIFORM_SELFTEST") != "" {
+			go a.selfTest()
+		}
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
