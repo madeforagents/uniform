@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -65,6 +66,7 @@ type Client struct {
 	channels  int
 	name      string
 	remote    string
+	welcome   proto.Welcome
 	connected bool
 	started   bool
 	chunks    int64
@@ -133,6 +135,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		channels:  welcome.Channels,
 		name:      cfg.Name,
 		remote:    conn.RemoteAddr().String(),
+		welcome:   welcome,
 		connected: true,
 		stop:      make(chan struct{}),
 	}
@@ -164,6 +167,23 @@ func (c *Client) Format() (rate, channels int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.rate, c.channels
+}
+
+// Welcome returns the host's greeting. It is fixed for the connection, so no
+// lock is needed.
+func (c *Client) Welcome() proto.Welcome { return c.welcome }
+
+// LiveAddr returns the UDP address of the host's live speaker stream, or ""
+// when the host is running a synchronized session.
+func (c *Client) LiveAddr() string {
+	if !c.welcome.Live || c.welcome.LivePort <= 0 {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(c.remote)
+	if err != nil {
+		return ""
+	}
+	return net.JoinHostPort(host, strconv.Itoa(c.welcome.LivePort))
 }
 
 // Now returns the local clock in nanoseconds.

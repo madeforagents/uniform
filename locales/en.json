@@ -78,5 +78,16 @@
   "monitorVolume": "Monitor volume",
   "footer": "Hosts advertise themselves on the local network while listening. Pick a nearby host, or enter its LAN IP :47832; allow incoming connections and local network access when the system asks.",
   "outputNative": "native · AVAudioSourceNode",
-  "outputDevelopment": "mygo · development monitor"
+  "outputDevelopment": "mygo · development monitor",
+  "liveMode": "Real-time speaker",
+  "liveModeHint": "Low latency; devices are not sample-synced.",
+  "liveWaiting": "Waiting for a receiver…",
+  "liveSending": "Streaming to {n} receivers.",
+  "liveReceivers": "Receivers",
+  "liveOn": "live stream",
+  "liveBuffer": "Live buffer",
+  "liveTarget": "Target buffer",
+  "liveLost": "Lost packets",
+  "liveNoData": "No live audio yet. Check that UDP 47832 is allowed through the firewall.",
+  "outputLive": "live · UDP"
 }

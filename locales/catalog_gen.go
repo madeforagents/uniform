@@ -829,3 +829,113 @@ func OutputDevelopment() string { return In(i18n.Locale()).OutputDevelopment() }
 func (msgs Messages) OutputDevelopment() string {
 	return Catalog.Format(msgs.locale, "outputDevelopment", nil)
 }
+
+// LiveMode says "Real-time speaker"
+// in the language the app shows.
+func LiveMode() string { return In(i18n.Locale()).LiveMode() }
+
+// LiveMode says "Real-time speaker"
+// in the language of msgs.
+func (msgs Messages) LiveMode() string {
+	return Catalog.Format(msgs.locale, "liveMode", nil)
+}
+
+// LiveModeHint says "Low latency; devices are not sample-synced."
+// in the language the app shows.
+func LiveModeHint() string { return In(i18n.Locale()).LiveModeHint() }
+
+// LiveModeHint says "Low latency; devices are not sample-synced."
+// in the language of msgs.
+func (msgs Messages) LiveModeHint() string {
+	return Catalog.Format(msgs.locale, "liveModeHint", nil)
+}
+
+// LiveWaiting says "Waiting for a receiver…"
+// in the language the app shows.
+func LiveWaiting() string { return In(i18n.Locale()).LiveWaiting() }
+
+// LiveWaiting says "Waiting for a receiver…"
+// in the language of msgs.
+func (msgs Messages) LiveWaiting() string {
+	return Catalog.Format(msgs.locale, "liveWaiting", nil)
+}
+
+// LiveSending says "Streaming to {n} receivers."
+// in the language the app shows.
+func LiveSending(n string) string { return In(i18n.Locale()).LiveSending(n) }
+
+// LiveSending says "Streaming to {n} receivers."
+// in the language of msgs.
+func (msgs Messages) LiveSending(n string) string {
+	return Catalog.Format(msgs.locale, "liveSending", map[string]any{"n": n})
+}
+
+// LiveReceivers says "Receivers"
+// in the language the app shows.
+func LiveReceivers() string { return In(i18n.Locale()).LiveReceivers() }
+
+// LiveReceivers says "Receivers"
+// in the language of msgs.
+func (msgs Messages) LiveReceivers() string {
+	return Catalog.Format(msgs.locale, "liveReceivers", nil)
+}
+
+// LiveOn says "live stream"
+// in the language the app shows.
+func LiveOn() string { return In(i18n.Locale()).LiveOn() }
+
+// LiveOn says "live stream"
+// in the language of msgs.
+func (msgs Messages) LiveOn() string {
+	return Catalog.Format(msgs.locale, "liveOn", nil)
+}
+
+// LiveBuffer says "Live buffer"
+// in the language the app shows.
+func LiveBuffer() string { return In(i18n.Locale()).LiveBuffer() }
+
+// LiveBuffer says "Live buffer"
+// in the language of msgs.
+func (msgs Messages) LiveBuffer() string {
+	return Catalog.Format(msgs.locale, "liveBuffer", nil)
+}
+
+// LiveTarget says "Target buffer"
+// in the language the app shows.
+func LiveTarget() string { return In(i18n.Locale()).LiveTarget() }
+
+// LiveTarget says "Target buffer"
+// in the language of msgs.
+func (msgs Messages) LiveTarget() string {
+	return Catalog.Format(msgs.locale, "liveTarget", nil)
+}
+
+// LiveLost says "Lost packets"
+// in the language the app shows.
+func LiveLost() string { return In(i18n.Locale()).LiveLost() }
+
+// LiveLost says "Lost packets"
+// in the language of msgs.
+func (msgs Messages) LiveLost() string {
+	return Catalog.Format(msgs.locale, "liveLost", nil)
+}
+
+// LiveNoData says "No live audio yet. Check that UDP 47832 is allowed through the firewall."
+// in the language the app shows.
+func LiveNoData() string { return In(i18n.Locale()).LiveNoData() }
+
+// LiveNoData says "No live audio yet. Check that UDP 47832 is allowed through the firewall."
+// in the language of msgs.
+func (msgs Messages) LiveNoData() string {
+	return Catalog.Format(msgs.locale, "liveNoData", nil)
+}
+
+// OutputLive says "live · UDP"
+// in the language the app shows.
+func OutputLive() string { return In(i18n.Locale()).OutputLive() }
+
+// OutputLive says "live · UDP"
+// in the language of msgs.
+func (msgs Messages) OutputLive() string {
+	return Catalog.Format(msgs.locale, "outputLive", nil)
+}

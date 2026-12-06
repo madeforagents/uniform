@@ -37,12 +37,16 @@ type Hello struct {
 	Name string `json:"name"`
 }
 
-// Welcome answers Hello before any clock samples.
+// Welcome answers Hello before any clock samples. Live tells the client that
+// the host is streaming a low-latency live speaker feed instead of a
+// synchronized session, and LivePort is the UDP port that feed arrives on.
 type Welcome struct {
 	Name       string `json:"name"`
 	SessionID  string `json:"sessionId,omitempty"`
 	SampleRate int    `json:"sampleRate"`
 	Channels   int    `json:"channels"`
+	Live       bool   `json:"live,omitempty"`
+	LivePort   int    `json:"livePort,omitempty"`
 }
 
 // Ping starts a four-timestamp exchange. T0 is the client's clock.

@@ -78,5 +78,16 @@
   "monitorVolume": "监视音量",
   "footer": "主机开始监听后会在局域网内自动广播。可以直接选择附近的主机，或手动填写局域网 IP:47832；系统询问时请允许传入连接和本地网络访问。",
   "outputNative": "原生 · AVAudioSourceNode",
-  "outputDevelopment": "mygo · 开发监视器"
+  "outputDevelopment": "mygo · 开发监视器",
+  "liveMode": "实时音响",
+  "liveModeHint": "低延迟；设备之间不保证采样级同步。",
+  "liveWaiting": "等待接收端…",
+  "liveSending": "正在发送给 {n} 个接收端。",
+  "liveReceivers": "接收端",
+  "liveOn": "实时流",
+  "liveBuffer": "实时缓冲",
+  "liveTarget": "目标缓冲",
+  "liveLost": "丢包",
+  "liveNoData": "还没有收到实时音频。请确认防火墙已放行 UDP 47832。",
+  "outputLive": "实时 · UDP"
 }

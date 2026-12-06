@@ -42,6 +42,10 @@ type Config struct {
 	// received its welcome. The host uses it to start a session as soon as
 	// a client connects.
 	OnClient func()
+	// Live streams a low-latency live speaker feed instead of a
+	// synchronized timeline. LivePort is the UDP port receivers register on.
+	Live     bool
+	LivePort int
 }
 
 // Server is a running TCP host.
@@ -80,6 +84,8 @@ type Snapshot struct {
 	StartAtNS   int64
 	NextFrame   int64
 	PrebufferMS int64
+	Live        bool
+	LivePort    int
 	Clients     []PeerInfo
 	LastError   string
 }
@@ -179,6 +185,9 @@ func (s *Server) StartSession() error {
 	if s.started {
 		return errors.New("host: session already started")
 	}
+	if s.cfg.Live {
+		return errors.New("host: live mode does not start a session")
+	}
 	if len(s.peers) == 0 {
 		return ErrNoClients
 	}
@@ -270,6 +279,8 @@ func (s *Server) Snapshot() Snapshot {
 		StartAtNS:   s.startAt,
 		NextFrame:   s.nextFrame,
 		PrebufferMS: int64(s.cfg.Prebuffer / time.Millisecond),
+		Live:        s.cfg.Live,
+		LivePort:    s.cfg.LivePort,
 		LastError:   s.lastErr,
 	}
 	if s.ln != nil {
@@ -334,6 +345,8 @@ func (s *Server) serveConn(conn net.Conn) {
 		SessionID:  s.sessionID,
 		SampleRate: s.cfg.SampleRate,
 		Channels:   s.cfg.Channels,
+		Live:       s.cfg.Live,
+		LivePort:   s.cfg.LivePort,
 	}
 	if s.started {
 		// A client that joins a running session missed the Start broadcast:
@@ -357,7 +370,7 @@ func (s *Server) serveConn(conn net.Conn) {
 	}
 
 	go p.writer()
-	if s.cfg.OnClient != nil {
+	if s.cfg.OnClient != nil && !s.cfg.Live {
 		go s.cfg.OnClient()
 	}
 	p.readLoop()

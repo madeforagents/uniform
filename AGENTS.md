@@ -34,6 +34,19 @@
 - `internal/engine/engine_native.go`、`internal/discovery/discovery_native.go`：native module 的平台声明，决定 Apple 之外能不能用。
 - `locales/*.json`：消息在运行时从 JSON 读取；改动后不需要重新生成 catalog 也能生效，但注释里的原文会滞后。
 
+## 实时音响（live 模式）的实现约束
+
+- `internal/live` 是独立于同步时间线的 UDP 链路：
+  - 固定 5 ms 一包（48 kHz stereo = 240 帧，960 B 载荷，24 B 头），避免 IP 分片；发送端会把任意采集块拆成 5 ms 包。
+  - 包头 magic `UNLA`，字段为 version、channels、frames、seq、hostNS；接收端的数据帧号由 `seq - baseSeq` 推导，因此包长必须固定，改了 `PacketMS` 或采样率要同时改两端。
+  - 接收端每 1 s 发 `UNLR` 注册包，发送端 3 s 过期；`Sender.Count()` 的变化通过 `SetOnChange` 驱动应用层启停捕获。
+- 主机侧：`host.Config.Live` 只改变 TCP 控制行为——不触发 `OnClient`、不允许 `StartSession`；音频根本不走 `host.Server` 的 timeline。UDP 端口和 TCP 端口同号，都是 47832（不同协议）。
+- 应用侧：`startLiveCapture()` 只有在至少一个接收端注册后才打开 `syscapture`，最后一个接收端过期后关闭；`live.Sender.Send` 直接消费 `engine.Capturer.Chunks`，不要绕回 `host.CaptureSource`。
+- 接收端播放：`internal/live.Player` 用 `engine.Player`，但**不**使用 `SetTimeline` 的 session 语义，只在创建时把 timeline 绑到 `clk.Now()`。目标队列 20 ms，engine ring lead 15 ms，消费比例限制在 ±0.5% 用来吸收时钟漂移；低于 2 帧或读不满时让引擎欠载，不要补大段静音。
+- 接收端目前只实现 macOS 路径（`engine.Player`）；Windows 上 `engine.NewPlayer()` 返回 unsupported，应用会显示 “real-time playback is unavailable”。不要为此在 Windows 上回退到默认端点同步播放，那会把 live 流当成 silence。
+- 广播：live 模式在 TXT 里加 `live=1`；客户端仍按 `_uniform._tcp` 发现，不需要新服务类型。
+- 已知坑：Windows 防火墙默认不放行入站 UDP 47832；Wi-Fi 省电、AP 隔离会直接吞掉注册包。多接收端各自独立缓冲，不要把它当同步组。
+
 ## 修改 Windows 捕获时的注意点
 
 - `IAudioClient::Initialize` 用 mix format；先试 0 让引擎选最短周期，失败再试 1 秒。不要假设设备一定是 48 kHz stereo；转换层必须兜住 44.1 kHz、5.1、16/24/32-bit 和 float32。

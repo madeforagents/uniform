@@ -17,6 +17,7 @@
 - Windows：WASAPI loopback 捕获默认输出（统一转成 48 kHz stereo），可以当主机；loopback 不会静音原声，也不能排除 Uniform 自身，所以 Windows 主机不做本地延迟播放
 - macOS 主机也能本地延迟播放同一时间线（host monitor），方便和客户端直接对比同步
 - iOS：`AVAudioSourceNode` 客户端播放，`AVAudioSession` 后台音频、来电中断后恢复、输出路由与蓝牙延迟提示
+- **实时音响**：Windows/macOS 主机可以把系统音频以低延迟 UDP 流推给一台或多台 macOS，接收端各自用 20 ms 左右的小缓冲播放，不做多端严格同步
 - iOS 不能捕获其他 App 的系统音频，所以 iOS 只作为客户端；host 可以用 macOS 或 Windows
 - macOS 未构建 native module 时，主机会提示无法捕获系统音频；客户端播放回退到 mygo `audio` 开发监视器。Windows 的系统捕获是 Go 实现，播放仍走该开发监视器
 
@@ -112,6 +113,17 @@ Apple 平台用 `internal/discovery`（Swift native module）发布和浏览 `_u
 - Apple 端没有使用纯 Go 的组播 mDNS：iOS 对原始 multicast socket 需要单独审批的 `com.apple.developer.networking.multicast` entitlement，而 Bonjour 不需要。
 - `mygo.json` 的 macOS 和 iOS `infoPlist` 都声明了 `NSBonjourServices = ["_uniform._tcp"]` 和 `NSLocalNetworkUsageDescription`。
 
+### 实时音响
+
+「监听」面板的 **Real-time speaker / 实时音响** 开关把主机切成低延迟模式，和同步模式互斥：
+
+- 音频按 5 ms 一包走 UDP（默认 `47832`），接收端按 20 ms 左右的目标深度播放，再用 ±0.5% 的重采样吸收两端声卡的时钟漂移。
+- 接收端目前是 macOS（复用 `AVAudioSourceNode`）；多台 Mac 可以同时出声，但各自独立缓冲，不保证采样级同步。需要严格同步时用普通的监听/连接模式。
+- 主机只在有接收端注册时捕获音频，最后一个接收端超时后停止捕获。
+- Windows 防火墙需要放行 UDP `47832`，否则接收端注册不上；安装包不会自动加规则。
+- 预期端到端延迟约 30–50 ms（5 GHz / 有线），Wi-Fi 省电、AP 隔离和蓝牙共存会明显变差。
+- 接收端仍然依赖本机有可用的音频输出设备；发送端也必须有一个输出端点（HDMI、USB 声卡或虚拟声卡）才能 loopback 捕获。
+
 ### iOS
 
 ```sh
@@ -138,6 +150,7 @@ internal/clocksync/    NTP 式 offset / RTT 估计
 internal/jitter/       按帧号索引的抖动缓冲
 internal/timeline/     host 时间 ↔ 音频帧
 internal/host/         TCP 主机、会话、音源、系统音频 CaptureSource
+internal/live/         实时音响：UDP 分包、接收缓冲、自适应重采样播放
 internal/client/       TCP 客户端、时钟、接收缓冲
 internal/engine/       Swift native module：Clock / Capturer（macOS）/ Player（macOS + iOS）
 internal/syscapture/   Windows WASAPI loopback 系统音频捕获（Go）
@@ -170,3 +183,5 @@ app.go                 mygo UI
 6. Windows 已用 WASAPI loopback 捕获系统音频，可以当主机；但客户端播放仍走开发监视器（不是 sample-accurate），而且 loopback 不能排除 Uniform 自身，Windows 主机不做本地延迟播放。
 7. 跨设备时钟漂移还没有做长期校正，当前依赖 host 和 client 的单调时钟本身足够接近。
 8. iOS 只实现了音频播放；控制中心/锁屏的 Now Playing 信息和远程控制还没接。
+9. 实时音响接收端目前只支持 macOS；Windows 客户端还没有小缓冲播放路径。UDP `47832` 的防火墙规则没有自动安装，注册失败时接收端不会出现声音。
+10. 实时音响的目标缓冲固定 20 ms，还没有按网络抖动自适应；多台接收端同时出声但在不同房间可能听到轻微偏移，这是和同步模式的有意取舍。

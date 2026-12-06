@@ -59,7 +59,7 @@ func (a *App) stopDiscovery() {
 
 // startAdvertising publishes the running host under the name of this Mac. A
 // loopback-only listener is not advertised: other devices could not reach it.
-func (a *App) startAdvertising(addr string) {
+func (a *App) startAdvertising(addr string, live bool) {
 	if a.discoveryOff || !advertiseable(addr) {
 		return
 	}
@@ -87,7 +87,11 @@ func (a *App) startAdvertising(addr string) {
 		}
 		return
 	}
-	if err := advertiser.Publish(name, port, map[string]string{"v": "1"}); err != nil {
+	txt := map[string]string{"v": "1"}
+	if live {
+		txt["live"] = "1"
+	}
+	if err := advertiser.Publish(name, port, txt); err != nil {
 		_ = advertiser.Close()
 		a.mu.Lock()
 		a.advertiseErr = err.Error()

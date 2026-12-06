@@ -18,6 +18,7 @@ import (
 	"uniform/internal/discovery"
 	"uniform/internal/engine"
 	"uniform/internal/host"
+	"uniform/internal/live"
 	"uniform/internal/monitor"
 	"uniform/internal/nativeplayer"
 	"uniform/internal/syscapture"
@@ -50,8 +51,14 @@ type App struct {
 	clk            clock.Clock
 	out            audioOutput
 	nativeOut      *nativeplayer.Player
+	liveOut        *live.Player
 	outKind        string
 	captureSrc     *host.CaptureSource
+
+	liveSender  *live.Sender
+	liveCapture engine.Capturer
+	liveCancel  context.CancelFunc
+	liveMode    bool
 
 	hostOutMu sync.Mutex
 	hostOut   engine.Player
@@ -164,11 +171,24 @@ func (a *App) hostPanel(c *ui.Context, s viewState, l locales.Messages) {
 		}
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			on := s.liveMode
+			if ui.Switch(c.Key("live-mode"), &on).Changed() {
+				a.setLiveMode(on)
+			}
+			ui.Text(c, l.LiveMode()).FontSize(12)
+		})
+		ui.Text(c, l.LiveModeHint()).FontSize(11).TextColor(t.TextMuted)
+
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			switch {
 			case !s.hostRunning:
 				start := ui.PrimaryButton(c.Key("host-start"), l.StartHost()).Disabled(!s.captureAvailable)
 				if start.Clicked() {
 					a.startHost()
+				}
+			case s.hostRunning && s.host.Live:
+				if ui.Button(c.Key("host-stop"), l.StopHost()).Clicked() {
+					a.stopHost()
 				}
 			case s.host.Started:
 				if ui.PrimaryButton(c.Key("session-stop"), l.StopSession()).Clicked() {
@@ -220,7 +240,10 @@ func (a *App) hostPanel(c *ui.Context, s viewState, l locales.Messages) {
 			for _, p := range s.host.Clients {
 				ui.Text(c, l.PeerLine(p.Name, p.Remote, fmt.Sprintf("%d", p.Pings))).FontSize(12)
 			}
-			if s.host.Started {
+			if s.hostRunning && s.host.Live {
+				stat(c, l.LiveReceivers(), fmt.Sprintf("%d", s.liveReceivers))
+			}
+			if s.host.Started && !s.host.Live {
 				until := time.Duration(s.host.StartAtNS - s.host.NowNS)
 				if until < 0 {
 					until = 0
@@ -269,6 +292,9 @@ func (a *App) clientPanel(c *ui.Context, s viewState, l locales.Messages) {
 		}
 		if s.clientRefused {
 			ui.Text(c, l.ConnectionRefusedHint()).FontSize(11).TextColor(t.Warning)
+		}
+		if s.live && s.liveStats.Packets == 0 {
+			ui.Text(c, l.LiveNoData()).FontSize(11).TextColor(t.Warning)
 		}
 		if s.playerStats.Bluetooth {
 			ui.Text(c, l.BluetoothWarning()).FontSize(11).TextColor(t.Warning)
@@ -325,13 +351,22 @@ func (a *App) hostChooser(c *ui.Context, s viewState, l locales.Messages) {
 func (a *App) clientDetails(c *ui.Context, s viewState, l locales.Messages) {
 	t := c.Theme()
 	ui.Collapsible(c, l.Details(), &a.detailsOpen, func() {
-		if s.client.Synced {
+		if s.live {
+			st := s.liveStats
+			stat(c, l.LiveMode(), l.LiveOn())
+			stat(c, l.LiveBuffer(), fmt.Sprintf("%.1f ms", st.BufferMS))
+			stat(c, l.LiveTarget(), fmt.Sprintf("%.0f ms", st.TargetMS))
+			stat(c, l.OutputBuffer(), fmt.Sprintf("%.1f ms", st.LeadMS))
+			stat(c, l.LiveLost(), fmt.Sprintf("%d", st.Lost))
+			stat(c, l.Underruns(), fmt.Sprintf("%d", st.Underruns))
+			stat(c, l.OutputUnderruns(), fmt.Sprintf("%d", st.OutputUnderruns))
+		} else if s.client.Synced {
 			stat(c, l.ClockOffset(), fmt.Sprintf("%+.3f ms", s.client.OffsetMS))
 			stat(c, l.ClockRTT(), fmt.Sprintf("%.3f ms", s.client.RTTMS))
 		} else {
 			stat(c, l.Clock(), l.Syncing())
 		}
-		if s.client.Started {
+		if !s.live && s.client.Started {
 			stat(c, l.Timeline(), l.Playing())
 			stat(c, l.Buffer(), l.BufferValue(
 				fmt.Sprintf("%.1f", s.client.BufferedMS),
@@ -404,6 +439,8 @@ func capitalize(s string) string {
 
 func hostState(s viewState, l locales.Messages) string {
 	switch {
+	case s.host.Live && s.hostRunning:
+		return l.LiveMode()
 	case s.host.Started:
 		return l.HostSessionRunning()
 	case s.hostRunning:
@@ -424,6 +461,11 @@ func hostSubline(s viewState, l locales.Messages) string {
 	switch {
 	case !s.hostRunning:
 		return l.ListenHint()
+	case s.host.Live && s.hostRunning:
+		if s.liveReceivers > 0 {
+			return l.LiveSending(fmt.Sprintf("%d", s.liveReceivers))
+		}
+		return l.LiveWaiting()
 	case s.host.Started:
 		return l.SessionLive()
 	case len(s.host.Clients) == 0:
@@ -459,6 +501,8 @@ func outState(s viewState, l locales.Messages) string {
 	switch s.outKind {
 	case "native":
 		return l.OutputNative()
+	case "live":
+		return l.OutputLive()
 	case "development":
 		return l.OutputDevelopment()
 	default:
@@ -488,7 +532,13 @@ func (a *App) startHost() {
 		return
 	}
 	addr := a.hostAddr
+	liveMode := a.liveMode
 	a.mu.Unlock()
+
+	port := addrPort(addr)
+	if port == 0 {
+		port = 47832
+	}
 
 	// Capture starts with the session, not with the listener: a process tap
 	// mutes the Mac's own output while it runs.
@@ -503,6 +553,8 @@ func (a *App) startHost() {
 		Clock:      a.clk,
 		Monitor:    a.hostMonitorChunk,
 		OnClient:   a.startSession,
+		Live:       liveMode,
+		LivePort:   port,
 	})
 	if err := srv.Start(); err != nil {
 		a.mu.Lock()
@@ -512,11 +564,29 @@ func (a *App) startHost() {
 		return
 	}
 
+	var sender *live.Sender
+	if liveMode {
+		var err error
+		sender, err = live.NewSender(fmt.Sprintf(":%d", port), 48000, 2)
+		if err != nil {
+			srv.Stop()
+			a.mu.Lock()
+			a.hostErr = err.Error()
+			a.mu.Unlock()
+			a.invalidate()
+			return
+		}
+	}
+
 	a.mu.Lock()
 	a.srv = srv
+	a.liveSender = sender
 	a.hostErr = ""
 	a.mu.Unlock()
-	a.startAdvertising(srv.Addr())
+	if sender != nil {
+		sender.SetOnChange(a.onLiveReceivers)
+	}
+	a.startAdvertising(srv.Addr(), liveMode)
 	a.invalidate()
 }
 
@@ -528,14 +598,30 @@ func (a *App) stopHost() {
 	a.srv = nil
 	capture := a.captureSrc
 	a.captureSrc = nil
+	sender := a.liveSender
+	a.liveSender = nil
+	liveCap := a.liveCapture
+	a.liveCapture = nil
+	liveCancel := a.liveCancel
+	a.liveCancel = nil
 	cli := a.cli
 	a.cli = nil
 	out := a.out
 	a.out = nil
 	a.nativeOut = nil
+	a.liveOut = nil
 	a.outKind = ""
 	a.mu.Unlock()
 
+	if liveCancel != nil {
+		liveCancel()
+	}
+	if liveCap != nil {
+		go liveCap.Close()
+	}
+	if sender != nil {
+		go sender.Close()
+	}
 	if capture != nil {
 		go capture.Close()
 	}
@@ -558,7 +644,11 @@ func (a *App) startSession() {
 	a.mu.Lock()
 	srv := a.srv
 	a.mu.Unlock()
-	if srv == nil || !srv.Snapshot().Running || srv.Snapshot().Started {
+	if srv == nil {
+		return
+	}
+	snap := srv.Snapshot()
+	if !snap.Running || snap.Started || snap.Live {
 		return
 	}
 
@@ -627,6 +717,103 @@ func (a *App) stopSession() {
 	a.invalidate()
 }
 
+// setLiveMode switches the Listen panel between synchronized sessions and the
+// real-time speaker stream. The mode is fixed while the host is running.
+func (a *App) setLiveMode(on bool) {
+	a.mu.Lock()
+	if a.srv != nil {
+		a.mu.Unlock()
+		return
+	}
+	a.liveMode = on
+	a.hostErr = ""
+	a.mu.Unlock()
+	a.invalidate()
+}
+
+// onLiveReceivers starts capture when the first receiver registers and stops
+// it when the last one times out, so nothing is captured while idle.
+func (a *App) onLiveReceivers(n int) {
+	if n > 0 {
+		a.startLiveCapture()
+	} else {
+		a.stopLiveCapture()
+	}
+	a.invalidate()
+}
+
+func (a *App) startLiveCapture() {
+	a.mu.Lock()
+	if a.liveCapture != nil || a.liveSender == nil {
+		a.mu.Unlock()
+		return
+	}
+	clk := a.clk
+	sender := a.liveSender
+	a.mu.Unlock()
+
+	c, err := syscapture.New(clk)
+	if err != nil {
+		a.mu.Lock()
+		a.hostErr = "system audio capture: " + err.Error()
+		a.mu.Unlock()
+		a.invalidate()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	a.mu.Lock()
+	if a.liveCapture != nil || a.liveSender != sender {
+		a.mu.Unlock()
+		cancel()
+		_ = c.Close()
+		return
+	}
+	a.liveCapture = c
+	a.liveCancel = cancel
+	a.mu.Unlock()
+
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			current := a.liveCapture == c
+			if current {
+				a.liveCapture = nil
+				a.liveCancel = nil
+			}
+			a.mu.Unlock()
+			if current {
+				_ = c.Close()
+			}
+		}()
+		for chunk, err := range c.Chunks(ctx) {
+			if err != nil {
+				a.mu.Lock()
+				a.hostErr = "system audio capture: " + err.Error()
+				a.mu.Unlock()
+				a.invalidate()
+				return
+			}
+			sender.Send(chunk.Samples, chunk.HostNS)
+		}
+	}()
+}
+
+func (a *App) stopLiveCapture() {
+	a.mu.Lock()
+	c := a.liveCapture
+	cancel := a.liveCancel
+	a.liveCapture = nil
+	a.liveCancel = nil
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if c != nil {
+		go c.Close()
+	}
+}
+
 func (a *App) connectClient() {
 	a.startDiscovery()
 	a.mu.Lock()
@@ -672,6 +859,7 @@ func (a *App) disconnectClient() {
 	a.cli = nil
 	a.out = nil
 	a.nativeOut = nil
+	a.liveOut = nil
 	a.outKind = ""
 	a.mu.Unlock()
 
@@ -689,25 +877,53 @@ func (a *App) applyMonitor() {
 	cli := a.cli
 	out := a.out
 	native := a.nativeOut
+	livep := a.liveOut
 	on := a.monitorOn
 	vol := a.volume
 	if cli != nil && out == nil {
-		if np, err := nativeplayer.New(cli); err == nil {
-			// Start the engine even while muted: the render timeline must
-			// keep moving with the session, or resuming would land on
-			// frames that have already been dropped.
-			if err := np.Start(); err == nil {
-				native = np
-				out = np
-				a.nativeOut = np
-				a.outKind = "native"
-			} else {
-				np.Close()
+		w := cli.Welcome()
+		if w.Live {
+			addr := cli.LiveAddr()
+			if addr != "" {
+				if recv, err := live.NewReceiver(addr, w.SampleRate, w.Channels); err == nil {
+					if lp, err := live.NewPlayer(recv, a.clk); err == nil {
+						// Start right away so the device timeline
+						// keeps moving; muting is a volume change.
+						if err := lp.Start(); err == nil {
+							livep = lp
+							out = lp
+							a.liveOut = lp
+							a.outKind = "live"
+						} else {
+							lp.Close()
+						}
+					} else {
+						recv.Close()
+					}
+				}
+			}
+			if out == nil {
+				a.clientErr = "real-time playback is unavailable on this device"
 			}
 		}
-		if out == nil {
-			out = monitor.New(cli)
-			a.outKind = "development"
+		if out == nil && !w.Live {
+			if np, err := nativeplayer.New(cli); err == nil {
+				// Start the engine even while muted: the render timeline must
+				// keep moving with the session, or resuming would land on
+				// frames that have already been dropped.
+				if err := np.Start(); err == nil {
+					native = np
+					out = np
+					a.nativeOut = np
+					a.outKind = "native"
+				} else {
+					np.Close()
+				}
+			}
+			if out == nil {
+				out = monitor.New(cli)
+				a.outKind = "development"
+			}
 		}
 		a.out = out
 	}
@@ -723,6 +939,14 @@ func (a *App) applyMonitor() {
 			native.SetVolume(vol)
 		} else {
 			native.SetVolume(0)
+		}
+		return
+	}
+	if livep != nil {
+		if on {
+			livep.SetVolume(vol)
+		} else {
+			livep.SetVolume(0)
 		}
 		return
 	}
@@ -793,13 +1017,14 @@ func (a *App) setVolume(v float64) {
 	a.volume = v
 	out := a.out
 	native := a.nativeOut
+	livep := a.liveOut
 	on := a.monitorOn
 	a.mu.Unlock()
 	a.setHostMonitorVolume(on, v)
 	if out == nil {
 		return
 	}
-	if native != nil && !on {
+	if (native != nil || livep != nil) && !on {
 		out.SetVolume(0)
 		return
 	}
@@ -826,6 +1051,11 @@ type viewState struct {
 	outKind          string
 	nativeOut        bool
 	playerStats      engine.PlayerStats
+	live             bool
+	liveMode         bool
+	liveRunning      bool
+	liveReceivers    int
+	liveStats        live.PlayerStats
 	discovered       []discovery.Service
 	discoveryOn      bool
 	discoveryErr     string
@@ -840,13 +1070,15 @@ func (a *App) snapshot() viewState {
 	cli := a.cli
 	browser := a.browser
 	advertiser := a.advertiser
+	sender := a.liveSender
+	liveOut := a.liveOut
 	st := viewState{
 		hostRunning:      srv != nil,
 		clientActive:     cli != nil,
 		mode:             a.mode,
 		connecting:       a.connecting,
 		monitorOn:        a.monitorOn,
-		captureActive:    a.captureSrc != nil,
+		captureActive:    a.captureSrc != nil || a.liveCapture != nil,
 		captureAvailable: a.captureAvailable,
 		volume:           a.volume,
 		hostErr:          a.hostErr,
@@ -854,6 +1086,7 @@ func (a *App) snapshot() viewState {
 		clientRefused:    strings.Contains(a.clientErr, "connection refused"),
 		outKind:          a.outKind,
 		nativeOut:        a.nativeOut != nil,
+		liveMode:         a.liveMode,
 		discoveryOn:      browser != nil,
 		discoveryErr:     a.discoveryErr,
 		advertising:      advertiser != nil,
@@ -873,6 +1106,14 @@ func (a *App) snapshot() viewState {
 		if err := advertiser.Err(); err != "" {
 			st.advertiseErr = err
 		}
+	}
+	if sender != nil {
+		st.liveRunning = true
+		st.liveReceivers = sender.Count()
+	}
+	if liveOut != nil {
+		st.live = true
+		st.liveStats = liveOut.Stats()
 	}
 
 	if srv != nil {
@@ -903,14 +1144,21 @@ func (a *App) close() {
 	srv := a.srv
 	cli := a.cli
 	capture := a.captureSrc
+	sender := a.liveSender
+	liveCap := a.liveCapture
+	liveCancel := a.liveCancel
 	out := a.out
 	browser := a.browser
 	advertiser := a.advertiser
 	a.srv = nil
 	a.cli = nil
 	a.captureSrc = nil
+	a.liveSender = nil
+	a.liveCapture = nil
+	a.liveCancel = nil
 	a.out = nil
 	a.nativeOut = nil
+	a.liveOut = nil
 	a.outKind = ""
 	a.browser = nil
 	a.advertiser = nil
@@ -923,6 +1171,15 @@ func (a *App) close() {
 		_ = advertiser.Close()
 	}
 	a.stopHostMonitor()
+	if liveCancel != nil {
+		liveCancel()
+	}
+	if liveCap != nil {
+		liveCap.Close()
+	}
+	if sender != nil {
+		_ = sender.Close()
+	}
 	if capture != nil {
 		capture.Close()
 	}
