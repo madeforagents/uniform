@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"uniform/internal/discovery"
+	"uniform/internal/landsd"
 	"uniform/locales"
 )
 
@@ -68,6 +69,15 @@ func (a *App) startAdvertising(addr string) {
 	}
 	name := advertiseInstance()
 	advertiser, err := discovery.NewAdvertiser()
+	if err != nil && discovery.Unavailable(err) {
+		// The Bonjour native module only runs on Apple platforms; on
+		// Windows the system DNS-SD responder does the same job.
+		if local, localErr := landsd.NewAdvertiser(); localErr == nil {
+			advertiser, err = local, nil
+		} else {
+			err = localErr
+		}
+	}
 	if err != nil {
 		if !discovery.Unavailable(err) {
 			a.mu.Lock()

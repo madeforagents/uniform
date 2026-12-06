@@ -224,11 +224,11 @@ func (msgs Messages) StopHost() string {
 	return Catalog.Format(msgs.locale, "stopHost", nil)
 }
 
-// ListenHint says "Start listening so nearby devices can find this Mac."
+// ListenHint says "Start listening so nearby devices can find this device."
 // in the language the app shows.
 func ListenHint() string { return In(i18n.Locale()).ListenHint() }
 
-// ListenHint says "Start listening so nearby devices can find this Mac."
+// ListenHint says "Start listening so nearby devices can find this device."
 // in the language of msgs.
 func (msgs Messages) ListenHint() string {
 	return Catalog.Format(msgs.locale, "listenHint", nil)
@@ -438,31 +438,31 @@ func (msgs Messages) HostSessionRunning() string {
 	return Catalog.Format(msgs.locale, "hostSessionRunning", nil)
 }
 
-// SourceSystem says "system audio (muted locally)"
+// SourceSystem says "system audio"
 // in the language the app shows.
 func SourceSystem() string { return In(i18n.Locale()).SourceSystem() }
 
-// SourceSystem says "system audio (muted locally)"
+// SourceSystem says "system audio"
 // in the language of msgs.
 func (msgs Messages) SourceSystem() string {
 	return Catalog.Format(msgs.locale, "sourceSystem", nil)
 }
 
-// SourceSystemReady says "system audio"
+// SourceSystemReady says "system audio (ready)"
 // in the language the app shows.
 func SourceSystemReady() string { return In(i18n.Locale()).SourceSystemReady() }
 
-// SourceSystemReady says "system audio"
+// SourceSystemReady says "system audio (ready)"
 // in the language of msgs.
 func (msgs Messages) SourceSystemReady() string {
 	return Catalog.Format(msgs.locale, "sourceSystemReady", nil)
 }
 
-// CaptureUnavailable says "System audio capture is unavailable on this device. Start listening from a Mac."
+// CaptureUnavailable says "System audio capture is unavailable on this device. Check the output device and try again."
 // in the language the app shows.
 func CaptureUnavailable() string { return In(i18n.Locale()).CaptureUnavailable() }
 
-// CaptureUnavailable says "System audio capture is unavailable on this device. Start listening from a Mac."
+// CaptureUnavailable says "System audio capture is unavailable on this device. Check the output device and try again."
 // in the language of msgs.
 func (msgs Messages) CaptureUnavailable() string {
 	return Catalog.Format(msgs.locale, "captureUnavailable", nil)

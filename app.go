@@ -20,6 +20,7 @@ import (
 	"uniform/internal/host"
 	"uniform/internal/monitor"
 	"uniform/internal/nativeplayer"
+	"uniform/internal/syscapture"
 	"uniform/locales"
 )
 
@@ -98,7 +99,7 @@ func newApp() *App {
 		monitorOn:  true,
 		volume:     0.15,
 	}
-	if c, err := engine.NewCapturer(); err == nil {
+	if c, err := syscapture.New(clk); err == nil {
 		a.captureAvailable = true
 		_ = c.Close()
 	}
@@ -190,7 +191,7 @@ func (a *App) hostPanel(c *ui.Context, s viewState, l locales.Messages) {
 			}
 		})
 
-		if s.captureActive {
+		if s.captureActive && runtime.GOOS != "windows" {
 			ui.Text(c, l.SystemAudioMuted()).FontSize(11).TextColor(t.Warning)
 		}
 		if s.host.LastError != "" {
@@ -569,7 +570,7 @@ func (a *App) startSession() {
 		go stale.Close()
 	}
 
-	c, err := engine.NewCapturer()
+	c, err := syscapture.New(a.clk)
 	if err != nil {
 		_ = srv.SetSource(host.NewSilenceSource())
 		a.mu.Lock()
